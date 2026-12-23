@@ -54,6 +54,14 @@ export function useChats(options: {
     if (open !== null) void getThread(open.thread.id).then((reply) => reply.ok && show(reply.data))
   })
 
+  // Live updates can get lost. While Ava is busy, look again now and then until she is done.
+  const busy = opened?.drafts.some((d) => d.status === 'thinking' || d.status === 'typing') ? opened.thread.id : null
+  useEffect(() => {
+    if (busy === null) return
+    const timer = setInterval(() => void getThread(busy).then((reply) => reply.ok && show(reply.data)), 5000)
+    return () => clearInterval(timer)
+  }, [busy, getThread, show])
+
   // A reloaded list wins, except where this page already has something newer.
   useEffect(() => {
     setThreads((now) => {
