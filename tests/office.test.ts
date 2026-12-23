@@ -4,10 +4,10 @@ import type { AiChoice } from '../src/domain/ava-ai'
 import type { OfficeInput, OfficeOutput, OfficeProcedure } from '../src/domain/contract'
 import * as Desk from '../src/domain/desk'
 import type { Person, Role } from '../src/domain/model'
-import { SESSION_MS, initOffice, maySee, officeCall, signIn, signOut, whoIs } from '../src/domain/office'
+import { SESSION_MS, initOffice, maySee, officeCall, saveAppCode, signIn, signOut, useAppCode, whoIs } from '../src/domain/office'
 import { handleOfficeRpc } from '../src/domain/router'
 import { sqlLayer, type SqlDb } from '../src/domain/sql'
-import { finishSignIn, hashToken, sessionToken, startSignIn } from '../src/server/auth'
+import { finishAppSignIn, finishSignIn, hashToken, randomToken, sessionToken, startSignIn } from '../src/server/auth'
 import { checkRequest } from '../src/server/visitor'
 import { createNodeSql } from '../src/server/node-sqlite'
 
@@ -98,6 +98,8 @@ test('taking over a real customer blocks Ava, and the customer never sees the bl
   expect((await office.as(noor, 'getThread', { threadId: thread.id })).drafts.at(-1)?.status).toBe('blocked')
   const after = JSON.stringify(await office.as(ana, 'getThread', { threadId: thread.id }))
   expect(after).not.toContain('Secret draft')
+  expect(after).toContain('Noor S joined the chat.')
+  expect(after).not.toContain('can’t send anything')
 })
 
 test('a customer never gets the broker draft, the log, or a code that was not sent', async () => {
@@ -170,18 +172,19 @@ const SITE = 'https://desk.test'
 const keys = { id: 'client-1', secret: 'secret-1' }
 const jwt = (claims: object) => `x.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.x`
 
-async function attempt(change: { claims?: object; state?: string; query?: string; cookie?: string; status?: number } = {}, as = 'broker') {
-  const start = await startSignIn(new URL(`${SITE}/auth/google?as=${as}`), keys)
+async function attempt(change: { claims?: object; state?: string; query?: string; cookie?: string; status?: number; app?: string } = {}, as = 'broker') {
+  const start = await startSignIn(new URL(`${SITE}/auth/google?as=${as}${change.app === undefined ? '' : `&app=${change.app}`}`), keys)
   const google = new URL(start.headers.get('location')!)
   const cookie = change.cookie ?? start.headers.getSetCookie()[0]!.split(';')[0]!
   const claims = { iss: 'https://accounts.google.com', aud: 'client-1', exp: Date.now() / 1000 + 600, nonce: google.searchParams.get('nonce'), sub: '42', name: 'Zoë Tran', ...change.claims }
   const fetcher = vi.fn(async () => Response.json({ id_token: jwt(claims) }, { status: change.status ?? 200 }))
   const url = new URL(`${SITE}/auth/callback?state=${change.state ?? google.searchParams.get('state')}${change.query ?? '&code=abc'}`)
   const save = vi.fn(async () => {})
+  const saveCode = vi.fn(async (_code: string, _challenge: string, _person: object) => {})
   const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
-  const response = await finishSignIn(new Request(url, { headers: { cookie } }), url, keys, save, { fetcher: fetcher as unknown as typeof fetch })
+  const response = await finishSignIn(new Request(url, { headers: { cookie } }), url, keys, save, saveCode, { fetcher: fetcher as unknown as typeof fetch })
   quiet.mockRestore()
-  return { google, response, save, fetcher }
+  return { google, response, save, saveCode, fetcher }
 }
 
 test('a good sign-in saves the person and sets a private cookie', async () => {
@@ -233,4 +236,47 @@ test('other sites cannot call the office', () => {
   expect(from(SITE, 'text/plain')?.status).toBe(415)
   expect(from(SITE)).toBeNull()
   expect(checkRequest(new Request(url), url)?.status).toBe(405)
+})
+
+/* ---------------- the iPhone app ---------------- */
+
+test('the app gets a one-time code, never the session itself', async () => {
+  const secret = randomToken()
+  const challenge = await hashToken(secret)
+  const { response, save, saveCode } = await attempt({ app: challenge })
+  const back = new URL(response.headers.get('location')!)
+  const code = back.searchParams.get('code')!
+  expect(back.protocol).toBe('brokerdesk:')
+  expect(save).not.toHaveBeenCalled()
+  expect(response.headers.getSetCookie().some((c) => c.startsWith('bd_session='))).toBe(false)
+  expect(saveCode).toHaveBeenCalledWith(await hashToken(code), challenge, expect.objectContaining({ role: 'broker' }))
+
+  const { db } = createNodeSql()
+  initOffice(db)
+  const person = { id: 'google-42', name: 'Zoë Tran', role: 'broker' as const }
+  const swap = async (codeHash: string, sent: string) => useAppCode(db, new Date(), codeHash, sent) !== null
+  const send = (body: object) => finishAppSignIn(new Request(`${SITE}/auth/app`, { method: 'POST', body: JSON.stringify(body) }), swap)
+  saveAppCode(db, new Date(), await hashToken(code), challenge, person)
+  expect((await send({ code, secret }))?.token).toMatch(/^[\w-]{43}$/)
+  expect(await send({ code, secret })).toBeNull()
+
+  // Another app that caught the code does not know the secret, and its try uses the code up.
+  saveAppCode(db, new Date(), await hashToken(code), challenge, person)
+  expect(await send({ code, secret: randomToken() })).toBeNull()
+  expect(await send({ code, secret })).toBeNull()
+
+  saveAppCode(db, new Date(Date.now() - 180_000), await hashToken(code), challenge, person)
+  expect(await send({ code, secret })).toBeNull()
+  expect(await send({})).toBeNull()
+})
+
+test('a cancelled app sign-in goes back to the app', async () => {
+  const { response } = await attempt({ app: await hashToken('x'), query: '&error=access_denied' })
+  expect(response.headers.get('location')).toBe('brokerdesk://signed-in?problem=cancelled')
+})
+
+test('the app signs requests with a header', () => {
+  const token = randomToken()
+  expect(sessionToken(new Request(SITE, { headers: { authorization: `Bearer ${token}` } }))).toBe(token)
+  expect(sessionToken(new Request(SITE, { headers: { authorization: 'Bearer nope' } }))).toBeNull()
 })

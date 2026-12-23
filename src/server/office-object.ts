@@ -1,5 +1,5 @@
 import type { Person } from '../domain/model'
-import { initOffice, maySee, signIn, signOut, whoIs } from '../domain/office'
+import { initOffice, maySee, saveAppCode, signIn, signOut, useAppCode, whoIs } from '../domain/office'
 import { handleOfficeRpc } from '../domain/router'
 import { LiveUpdates } from './live-updates'
 import { DeskObject, refuse } from './desk-object'
@@ -23,6 +23,21 @@ export class OfficeDO extends DeskObject {
     this.setUp()
     signIn(this.db, new Date(), tokenHash, person)
     await this.schedule()
+  }
+
+  async saveAppCode(codeHash: string, challenge: string, person: Person): Promise<void> {
+    this.setUp()
+    saveAppCode(this.db, new Date(), codeHash, challenge, person)
+    await this.schedule()
+  }
+
+  /** Swaps the app's one-time code for a session. */
+  async signInApp(codeHash: string, challenge: string, tokenHash: string): Promise<boolean> {
+    this.setUp()
+    const person = useAppCode(this.db, new Date(), codeHash, challenge)
+    if (person === null) return false
+    await this.signIn(tokenHash, person)
+    return true
   }
 
   signOut(tokenHash: string): void {

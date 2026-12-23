@@ -1,7 +1,7 @@
 import { env, exports } from 'cloudflare:workers'
 import { createStartHandler, defaultStreamHandler } from '@tanstack/react-start/server'
 import { AiBudgetDO } from './server/ai-budget'
-import { endSession, finishSignIn, hashToken, sessionToken, startSignIn } from './server/auth'
+import { endSession, finishAppSignIn, finishSignIn, hashToken, sessionToken, startSignIn } from './server/auth'
 import { refuse } from './server/desk-object'
 import { BrokerWorkspaceDO } from './server/durable-object'
 import { OfficeDO, SESSION_HEADER } from './server/office-object'
@@ -16,7 +16,17 @@ async function signInPages(request: Request, url: URL): Promise<Response> {
   const keys = { id: env.GOOGLE_CLIENT_ID ?? '', secret: env.GOOGLE_CLIENT_SECRET ?? '' }
   if (url.pathname === '/auth/google' && request.method === 'GET') return startSignIn(url, keys)
   if (url.pathname === '/auth/callback' && request.method === 'GET') {
-    return finishSignIn(request, url, keys, (hash, person) => office().signIn(hash, person))
+    return finishSignIn(
+      request,
+      url,
+      keys,
+      (hash, person) => office().signIn(hash, person),
+      (hash, challenge, person) => office().saveAppCode(hash, challenge, person),
+    )
+  }
+  if (url.pathname === '/auth/app' && request.method === 'POST') {
+    const session = await finishAppSignIn(request, (code, challenge, hash) => office().signInApp(code, challenge, hash))
+    return session === null ? refuse(401, 'SignedOut', 'That sign-in didn’t work. Please try again.') : Response.json({ ok: true, data: session }, { headers: { 'cache-control': 'no-store' } })
   }
   // POST only, and only from this site, so a link elsewhere can't sign you out.
   if (url.pathname === '/auth/sign-out' && request.method === 'POST') return endSession(request, url, (hash) => office().signOut(hash))

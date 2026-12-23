@@ -29,6 +29,15 @@ export function initOffice(db: SqlExecutor): void {
       role TEXT NOT NULL,
       expires_at TEXT NOT NULL
     )`)
+    // The iPhone app gets a one-time code through its web sign-in, then swaps it for a session.
+    db.exec(`CREATE TABLE IF NOT EXISTS app_codes (
+      code_hash TEXT PRIMARY KEY,
+      challenge TEXT NOT NULL,
+      person_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      role TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    )`)
   })
 }
 
@@ -62,10 +71,33 @@ export function signIn(db: SqlExecutor, now: Date, tokenHash: string, person: Pe
       new Date(now.getTime() + SESSION_MS).toISOString(),
     )
     if (person.role === 'broker') {
-      Desk.saveBroker(db, { id: brokerId(person.id), name: person.name, licence: 'demo account', role: 'Signed in with Google' })
+      Desk.saveBroker(db, { id: brokerId(person.id), name: person.name, licence: 'Google account', role: 'Signed in with Google' })
     } else if (db.exec('SELECT id FROM threads WHERE customer_id = ? LIMIT 1', person.id).length === 0) {
       Desk.openChat(db, now, newChatFor(person.name), null, person.id)
     }
+  })
+}
+
+const APP_CODE_MS = 2 * 60 * 1000
+
+export function saveAppCode(db: SqlExecutor, now: Date, codeHash: string, challenge: string, person: Person): void {
+  db.exec(
+    'INSERT INTO app_codes (code_hash, challenge, person_id, name, role, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+    codeHash,
+    challenge,
+    person.id,
+    person.name,
+    person.role,
+    new Date(now.getTime() + APP_CODE_MS).toISOString(),
+  )
+}
+
+/** A code works once, for two minutes, and only for the app that started the sign-in. */
+export function useAppCode(db: SqlExecutor, now: Date, codeHash: string, challenge: string): Person | null {
+  return db.transaction(() => {
+    db.exec('DELETE FROM app_codes WHERE expires_at <= ?', now.toISOString())
+    const row = db.exec('DELETE FROM app_codes WHERE code_hash = ? RETURNING challenge, person_id AS id, name, role', codeHash)[0]
+    return row === undefined || row.challenge !== challenge ? null : personFromRow(row)
   })
 }
 
@@ -84,13 +116,23 @@ export function maySee(db: SqlExecutor, me: Person, threadId: string): boolean {
   return db.exec('SELECT id FROM threads WHERE id = ? AND customer_id = ?', threadId, me.id).length === 1
 }
 
+/** The chat's own notes are written for brokers. */
+function inPlainWords(note: string): string {
+  if (note.startsWith('Ava stopped here.')) return 'A broker will answer this one.'
+  if (note.startsWith('The customer opted out.')) return 'You said STOP. Nobody will message you here again.'
+  return note
+    .replace(/ took over\. Ava can’t send anything now\.$/, ' joined the chat.')
+    .replace(/ gave the chat back to Ava\.$/, ' left. Ava is back.')
+    .replace(/ threw away the draft and is now in charge\.$/, ' joined the chat.')
+}
+
 /** What a customer gets: the messages, and that Ava is typing. Not her unsent words, broker drafts or the log. */
 export function forCustomer(view: ThreadView): ThreadView {
   const { request } = view.thread
   const codeWasSent = request._tag === 'AwaitingCode' && view.messages.some((m) => m.sender === 'ava' && m.body.includes(request.code))
   return {
     thread: { ...view.thread, request: request._tag === 'AwaitingCode' && !codeWasSent ? { ...request, code: '' } : request },
-    messages: view.messages.map((m) => ({ ...m, note: m.sender === 'ava' ? m.note : null })),
+    messages: view.messages.map((m) => ({ ...m, body: m.sender === 'system' ? inPlainWords(m.body) : m.body, note: m.sender === 'ava' ? m.note : null })),
     drafts: view.drafts.filter((d) => d.status === 'thinking' || d.status === 'typing').map((d) => ({ ...d, body: '', source: null })),
     approvals: [],
     events: [],

@@ -1,0 +1,156 @@
+import Foundation
+import Observation
+
+/// Everything a signed-in person can see and do. The server decides what is allowed.
+@Observable
+final class Desk {
+    let server: Server
+    private(set) var me: Person?
+    private(set) var brokers: [Broker] = []
+    private(set) var citations: [Citation] = []
+    private(set) var threads: [String: ThreadSummary] = [:]
+    private(set) var open: [String: ThreadView] = [:]
+    private(set) var isLive = false
+    /// Shown once, then cleared.
+    var problem: String?
+
+    @ObservationIgnored private let onSignedOut: () -> Void
+
+    init(server: Server, onSignedOut: @escaping () -> Void) {
+        self.server = server
+        self.onSignedOut = onSignedOut
+    }
+
+    var newestThread: ThreadSummary? { threads.values.max { $0.updatedAt < $1.updatedAt } }
+
+    // MARK: Loading
+
+    /// Loads the desk and stays connected until the task is cancelled, which happens in the background.
+    func run() async {
+        var wait = 1.0
+        while !Task.isCancelled {
+            await reload()
+            do {
+                try await server.live { event in
+                    wait = 1
+                    switch event {
+                    case .ready:
+                        self.isLive = true
+                        await self.reload()
+                    case .changed(let id):
+                        await self.load(id)
+                    }
+                }
+            } catch {}
+            isLive = false
+            try? await Task.sleep(for: .seconds(wait))
+            wait = min(wait * 2, 20)
+        }
+        isLive = false
+    }
+
+    func reload() async {
+        guard let desk: DeskView = await attempt(quietly: me != nil, { () async throws(ServerError) in try await self.server.call("getDesk") }) else { return }
+        me = desk.me
+        brokers = desk.brokers
+        citations = desk.citations
+        var next = Dictionary(uniqueKeysWithValues: desk.threads.map { ($0.id, $0) })
+        for (id, known) in threads where (next[id]?.version ?? .max) < known.version { next[id] = known }
+        threads = next
+        for id in open.keys { await load(id) }
+    }
+
+    func load(_ id: String) async {
+        guard let view: ThreadView = await attempt(quietly: true, { () async throws(ServerError) in try await self.server.call("getThread", ["threadId": id]) }) else { return }
+        show(view)
+        // Someone who signed in later has no name here yet.
+        if case .broker(let broker) = view.thread.state, !brokers.contains(where: { $0.id == broker }),
+           let desk: DeskView = await attempt(quietly: true, { () async throws(ServerError) in try await self.server.call("getDesk") }) {
+            brokers = desk.brokers
+        }
+    }
+
+    private func show(_ view: ThreadView) {
+        let id = view.thread.id
+        if let known = open[id], known.thread.version > view.thread.version { return }
+        open[id] = view
+        threads[id] = view.summary
+    }
+
+    /// Live updates can get lost. While Ava is busy, look again now and then.
+    func watch(_ id: String) async {
+        await load(id)
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(5))
+            if Task.isCancelled { return }
+            if open[id]?.isAvaBusy == true || !isLive { await load(id) }
+        }
+    }
+
+    // MARK: Doing things
+
+    func send(_ body: String, to thread: Thread) async -> Bool {
+        if me?.role == .customer { return await act("customerMessage", on: thread, ["channel": "web", "body": body], versioned: false) }
+        return await act("brokerReply", on: thread, ["body": body])
+    }
+
+    func takeOver(_ id: String) async {
+        // From the list there may be no open chat yet, so use the version shown there.
+        guard let version = open[id]?.thread.version ?? threads[id]?.version, let me else { return }
+        await perform("takeOver", ["threadId": id, "expectedVersion": version, "brokerId": me.id], thread: id)
+    }
+
+    func handBack(_ thread: Thread) async { _ = await act("handBack", on: thread) }
+
+    func resolve(_ approval: Approval, on thread: Thread, send: Bool, body: String) async {
+        guard let me else { return }
+        await perform(
+            "resolveApproval",
+            ["approvalId": approval.id, "expectedVersion": thread.version, "brokerId": me.id, "decision": send ? "approve" : "reject", "body": body],
+            thread: thread.id)
+    }
+
+    func startNewChat() async { await perform("startChat", [:], thread: nil) }
+
+    private func act(_ name: String, on thread: Thread, _ extra: [String: Any] = [:], versioned: Bool = true) async -> Bool {
+        guard let me else { return false }
+        var input: [String: Any] = ["threadId": thread.id]
+        if versioned {
+            input["expectedVersion"] = open[thread.id]?.thread.version ?? thread.version
+            input["brokerId"] = me.id
+        }
+        return await perform(name, input.merging(extra) { $1 }, thread: thread.id)
+    }
+
+    @discardableResult
+    private func perform(_ name: String, _ input: [String: Any], thread: String?) async -> Bool {
+        do throws(ServerError) {
+            show(try await server.call(name, input))
+            return true
+        } catch {
+            fail(error)
+            // Someone else was faster. Show what is true now.
+            if let thread, error.tag != ServerError.offline.tag { await load(thread) }
+            return false
+        }
+    }
+
+    private func attempt<T>(quietly: Bool, _ work: () async throws(ServerError) -> T) async -> T? {
+        do throws(ServerError) { return try await work() } catch {
+            if !quietly || error.tag == "SignedOut" { fail(error) }
+            return nil
+        }
+    }
+
+    private func fail(_ error: ServerError) {
+        if Task.isCancelled { return }
+        if error.tag == "SignedOut" { return onSignedOut() }
+        problem = error.message
+    }
+
+    // MARK: Names
+
+    func brokerName(_ id: String) -> String { brokers.first { $0.id == id }?.name ?? "A broker" }
+
+    func isMine(_ state: ChatState) -> Bool { if case .broker(let id) = state { id == me?.id } else { false } }
+}

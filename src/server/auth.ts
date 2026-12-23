@@ -10,6 +10,8 @@ const ISSUERS = new Set(['https://accounts.google.com', 'accounts.google.com'])
 const ATTEMPT = 'bd_sign_in'
 const SESSION = 'bd_session'
 const TOKEN = /^[A-Za-z0-9_-]{43}$/
+/** The iPhone app opens for this address. */
+const APP = 'brokerdesk://signed-in'
 
 export interface GoogleKeys {
   readonly id: string
@@ -38,17 +40,22 @@ const redirect = (to: string, cookies: ReadonlyArray<string> = []) => {
   return new Response(null, { status: 303, headers })
 }
 
-const problem = (why: 'cancelled' | 'failed' | 'setup', url: URL) => redirect(`/desk?problem=${why}`, [setCookie(url, ATTEMPT, '', '/auth', 0)])
+const webProblem = (why: 'cancelled' | 'failed' | 'setup', url: URL) => redirect(`/desk?problem=${why}`, [setCookie(url, ATTEMPT, '', '/auth', 0)])
 
+/** The website sends a cookie, the iPhone app sends a header. */
 export function sessionToken(request: Request): string | null {
-  const value = cookie(request, SESSION)
+  const header = request.headers.get('authorization')
+  const value = header === null ? cookie(request, SESSION) : header.replace(/^Bearer /, '')
   return value !== null && TOKEN.test(value) ? value : null
 }
 
 /** Step 1: remember this attempt in a short cookie, then go to Google. */
 export async function startSignIn(url: URL, keys: GoogleKeys): Promise<Response> {
-  if (keys.id === '' || keys.secret === '') return problem('setup', url)
+  if (keys.id === '' || keys.secret === '') return webProblem('setup', url)
   const role: Role = url.searchParams.get('as') === 'broker' ? 'broker' : 'customer'
+  // From the iPhone app: the hash of a secret only that app knows.
+  const challenge = url.searchParams.get('app') ?? ''
+  const app = TOKEN.test(challenge) ? challenge : ''
   const [state, nonce, verifier] = [randomToken(), randomToken(), randomToken()]
   const to = new URL(GOOGLE.authorize)
   to.search = new URLSearchParams({
@@ -62,7 +69,7 @@ export async function startSignIn(url: URL, keys: GoogleKeys): Promise<Response>
     code_challenge_method: 'S256',
     prompt: 'select_account',
   }).toString()
-  return redirect(to.toString(), [setCookie(url, ATTEMPT, [state, nonce, verifier, role].join('.'), '/auth', 600)])
+  return redirect(to.toString(), [setCookie(url, ATTEMPT, [state, nonce, verifier, role, app].join('.'), '/auth', 600)])
 }
 
 interface Claims {
@@ -90,14 +97,16 @@ export async function finishSignIn(
   url: URL,
   keys: GoogleKeys,
   save: (tokenHash: string, person: { id: string; name: string; role: Role }) => Promise<void>,
+  saveCode: (codeHash: string, challenge: string, person: { id: string; name: string; role: Role }) => Promise<void>,
   options: { readonly fetcher?: typeof fetch; readonly now?: number } = {},
 ): Promise<Response> {
-  const [state, nonce, verifier, role] = (cookie(request, ATTEMPT) ?? '').split('.')
+  const [state, nonce, verifier, role, app] = (cookie(request, ATTEMPT) ?? '').split('.')
+  const problem = (why: 'cancelled' | 'failed') => (app ? redirect(`${APP}?problem=${why}`, [setCookie(url, ATTEMPT, '', '/auth', 0)]) : webProblem(why, url))
   // Without this check, another site could sign you in to an account that isn't yours.
-  if (!state || !nonce || !verifier || state !== url.searchParams.get('state')) return problem('failed', url)
-  if (url.searchParams.has('error')) return problem('cancelled', url)
+  if (!state || !nonce || !verifier || state !== url.searchParams.get('state')) return problem('failed')
+  if (url.searchParams.has('error')) return problem('cancelled')
   const code = url.searchParams.get('code')
-  if (code === null) return problem('failed', url)
+  if (code === null) return problem('failed')
 
   let idToken: unknown
   try {
@@ -115,12 +124,12 @@ export async function finishSignIn(
     })
     if (!response.ok) {
       console.error('Google refused the sign-in', response.status, ((await response.json().catch(() => ({}))) as { error?: unknown }).error)
-      return problem('failed', url)
+      return problem('failed')
     }
     idToken = ((await response.json()) as { id_token?: unknown }).id_token
   } catch (error) {
     console.error('Could not reach Google', error instanceof Error ? error.name : 'unknown')
-    return problem('failed', url)
+    return problem('failed')
   }
 
   // The token came straight from Google over HTTPS, so its signature doesn't need a second check.
@@ -137,12 +146,30 @@ export async function finishSignIn(
     claims.sub === ''
   ) {
     console.error('Google sent a token that does not match this sign-in')
-    return problem('failed', url)
+    return problem('failed')
   }
   const name = typeof claims.name === 'string' ? claims.name.trim().slice(0, 60) : ''
+  const person = { id: `google-${claims.sub}`, name: name || 'Guest', role: role === 'broker' ? ('broker' as const) : ('customer' as const) }
   const token = randomToken()
-  await save(await hashToken(token), { id: `google-${claims.sub}`, name: name || 'Guest', role: role === 'broker' ? 'broker' : 'customer' })
+  if (app) {
+    // Other apps could listen to this address, so it carries a one-time code, never the session.
+    await saveCode(await hashToken(token), app, person)
+    return redirect(`${APP}?code=${token}`, [setCookie(url, ATTEMPT, '', '/auth', 0)])
+  }
+  await save(await hashToken(token), person)
   return redirect('/desk', [setCookie(url, ATTEMPT, '', '/auth', 0), setCookie(url, SESSION, token, '/', 7 * 24 * 60 * 60)])
+}
+
+/** Step 3, app only: the one-time code plus the app's secret becomes a session. */
+export async function finishAppSignIn(
+  request: Request,
+  swap: (codeHash: string, challenge: string, tokenHash: string) => Promise<boolean>,
+): Promise<{ readonly token: string } | null> {
+  const body = (await request.json().catch(() => null)) as { code?: unknown; secret?: unknown } | null
+  const { code, secret } = body ?? {}
+  if (typeof code !== 'string' || typeof secret !== 'string' || !TOKEN.test(code) || !TOKEN.test(secret)) return null
+  const token = randomToken()
+  return (await swap(await hashToken(code), await hashToken(secret), await hashToken(token))) ? { token } : null
 }
 
 export async function endSession(request: Request, url: URL, forget: (tokenHash: string) => Promise<void>): Promise<Response> {

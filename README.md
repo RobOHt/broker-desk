@@ -5,6 +5,7 @@ A demo of one problem: **an AI and a human broker share the same customer chat. 
 Live: https://broker-desk.robinzhongsh2.workers.dev
 
 - **Live desk:** sign in with Google as a customer or a broker. Customers ask Ava. Brokers see every chat as it happens and can take over.
+- **iPhone app:** the live desk as a native app, in [`ios/`](ios). See below.
 - **Examples:** 12 short stories that play by themselves. No sign-in.
 
 ![Sam takes over while Ava is typing](docs/screenshots/takeover.png)
@@ -143,6 +144,19 @@ Settings go in a file called `.env`. All are optional:
 - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` for signing in. In Google Cloud, allow the address `<your site>/auth/callback`. Without them, only the examples work.
 
 There is a `Dockerfile` too. It has not been tested since the rewrite.
+
+## The iPhone app
+
+SwiftUI, iOS 26 and later, iPhone and iPad, no outside libraries. Open `ios/BrokerDesk.xcodeproj` and press Run. It talks to the live site.
+
+- **Customers** get one chat with Ava. **Brokers** get an inbox, with people who are waiting on top, and can take over from the list or the chat.
+- **Same rules.** The app only shows and asks. The server decides, exactly as for the website.
+- **Sign-in** uses Google's page in the system browser. It comes back with a code that works once, for two minutes, and only together with a secret the app made. The session is kept in the Keychain.
+- **Bottom bar.** The customer search is the system's own field. The message box follows the same rule: its round ends are centered 52 pt from the sides and the bottom, so it follows the screen's corners. A test measures it.
+
+The tap-through tests in `ios/BrokerDeskUITests` need a local server and two sessions, given as `TEST_RUNNER_BD_SERVER`, `TEST_RUNNER_BD_BROKER` and `TEST_RUNNER_BD_CUSTOMER`. Without them those tests are skipped.
+
+No push notifications yet, so brokers see new chats only while the app is open.
 
 ## Known gaps
 
