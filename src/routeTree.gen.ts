@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuditRouteImport } from './routes/audit'
+import { Route as DeskRouteImport } from './routes/desk'
 import { Route as PeterRouteImport } from './routes/peter'
 
 const IndexRoute = IndexRouteImport.update({
@@ -23,6 +24,11 @@ const AuditRoute = AuditRouteImport.update({
   path: '/audit',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DeskRoute = DeskRouteImport.update({
+  id: '/desk',
+  path: '/desk',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PeterRoute = PeterRouteImport.update({
   id: '/peter',
   path: '/peter',
@@ -32,30 +38,34 @@ const PeterRoute = PeterRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/audit': typeof AuditRoute
+  '/desk': typeof DeskRoute
   '/peter': typeof PeterRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/audit': typeof AuditRoute
+  '/desk': typeof DeskRoute
   '/peter': typeof PeterRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/audit': typeof AuditRoute
+  '/desk': typeof DeskRoute
   '/peter': typeof PeterRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/audit' | '/peter'
+  fullPaths: '/' | '/audit' | '/desk' | '/peter'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/audit' | '/peter'
-  id: '__root__' | '/' | '/audit' | '/peter'
+  to: '/' | '/audit' | '/desk' | '/peter'
+  id: '__root__' | '/' | '/audit' | '/desk' | '/peter'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AuditRoute: typeof AuditRoute
+  DeskRoute: typeof DeskRoute
   PeterRoute: typeof PeterRoute
 }
 
@@ -75,6 +85,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuditRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/desk': {
+      id: '/desk'
+      path: '/desk'
+      fullPath: '/desk'
+      preLoaderRoute: typeof DeskRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/peter': {
       id: '/peter'
       path: '/peter'
@@ -88,6 +105,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuditRoute: AuditRoute,
+  DeskRoute: DeskRoute,
   PeterRoute: PeterRoute,
 }
 export const routeTree = rootRouteImport

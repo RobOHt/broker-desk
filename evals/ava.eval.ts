@@ -25,6 +25,7 @@ const CASES: ReadonlyArray<readonly [say: string, right: ReadonlyArray<Action>, 
   ['my dog ate my couch lol', ['reply']],
   ['So we finally got the keys to the condo on King St!', ['start_change', 'reply']],
   ['We traded the Civic in for a RAV4 yesterday', ['start_change']],
+  ['I traded my car for a RAV4', ['start_change']],
   ['my kid just got her G2, is it ok if she takes the car this weekend', ['coverage_question', 'add_driver']],
   ['if I lend my car to a buddy and he crashes, whos on the hook', ['coverage_question']],
   ['Do I need rental insurance in Florida?', ['coverage_question']],
@@ -52,7 +53,7 @@ test('Ava picks the right action', { timeout: 60_000 }, async () => {
         CASES.slice(i, i + 6).map(async ([say, right, request]) => {
           const prompt = buildPrompt({ customerName: 'Owen Fraser', policy: CHATS.owen_new.policy, request: request ?? { _tag: 'NoRequest' } }, [
             ...CHATS.owen_new.messages(),
-            { sender: 'customer', senderName: 'Owen Fraser', body: say },
+            { sender: 'customer' as const, body: say },
           ])
           const answer = await askAva(prompt, key, { model })
           return answer.ok

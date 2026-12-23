@@ -40,7 +40,7 @@ function requestText(request: RequestState): string | null {
   }
 }
 
-export function SidePanel({ view, onActing, ...owner }: OwnerActions & { view: ThreadView; onActing: (id: BrokerId) => void }) {
+export function SidePanel({ view, onActing, ...owner }: OwnerActions & { view: ThreadView; onActing?: (id: BrokerId) => void }) {
   const { thread, events } = view
   const who = whoIsInCharge(thread.state, owner.brokers)
   const request = requestText(thread.request)
@@ -52,7 +52,7 @@ export function SidePanel({ view, onActing, ...owner }: OwnerActions & { view: T
         <p {...stylex.props(s.text)}>{who.detail}</p>
         {thread.state._tag !== 'OptedOut' && (
           <div {...stylex.props(s.actions)}>
-            <Select
+            {onActing !== undefined && <Select
               label="You are"
               value={owner.acting}
               onChange={(e) => {
@@ -63,7 +63,7 @@ export function SidePanel({ view, onActing, ...owner }: OwnerActions & { view: T
               {owner.brokers.map((b) => (
                 <option key={b.id} value={b.id}>{b.name}, {b.role}</option>
               ))}
-            </Select>
+            </Select>}
             <OwnerButton state={thread.state} {...owner} />
           </div>
         )}

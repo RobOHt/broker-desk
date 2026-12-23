@@ -1,0 +1,236 @@
+import { Cause, Effect, Exit, Option } from 'effect'
+import { expect, test, vi } from 'vitest'
+import type { AiChoice } from '../src/domain/ava-ai'
+import type { OfficeInput, OfficeOutput, OfficeProcedure } from '../src/domain/contract'
+import * as Desk from '../src/domain/desk'
+import type { Person, Role } from '../src/domain/model'
+import { SESSION_MS, initOffice, maySee, officeCall, signIn, signOut, whoIs } from '../src/domain/office'
+import { handleOfficeRpc } from '../src/domain/router'
+import { sqlLayer, type SqlDb } from '../src/domain/sql'
+import { finishSignIn, hashToken, sessionToken, startSignIn } from '../src/server/auth'
+import { checkRequest } from '../src/server/visitor'
+import { createNodeSql } from '../src/server/node-sqlite'
+
+/* ---------------- who may see and do what ---------------- */
+
+function makeOffice() {
+  const { db } = createNodeSql()
+  initOffice(db)
+  const join = (id: string, name: string, role: Role): Person => {
+    const person = { id, name, role }
+    signIn(db, new Date(), `hash-${id}-${role}`, person)
+    return person
+  }
+  const ready = <A, E>(effect: Effect.Effect<A, E, SqlDb>) => effect.pipe(Effect.provide(sqlLayer(db)), Effect.provideService(Desk.AiEnabled, true))
+  const as = <P extends OfficeProcedure>(me: Person | null, name: P, input: OfficeInput<P>): Promise<OfficeOutput<P>> => Effect.runPromise(ready(officeCall(me, name, input)))
+  const refusal = async <P extends OfficeProcedure>(me: Person | null, name: P, input: OfficeInput<P>) => {
+    const exit = await Effect.runPromiseExit(ready(officeCall(me, name, input)))
+    return Exit.isSuccess(exit) ? 'allowed' : Option.getOrThrow(Cause.findErrorOption(exit.cause))._tag
+  }
+  const run = <A, E>(effect: Effect.Effect<A, E, SqlDb>) => Effect.runPromise(ready(effect))
+  const aiSays = async (choice: Partial<AiChoice>) => {
+    for (const { draftId } of await run(Desk.pendingTurns)) {
+      await run(Desk.finishTurn(draftId, { ok: true, model: 'Test AI', ms: 1, choice: { action: 'reply', change: null, reply: 'Secret draft', ...choice } }))
+    }
+  }
+  const ask = async (who: Person, body: string) => {
+    const threadId = (await as(who, 'getDesk', {})).threads[0]!.id
+    return as(who, 'customerMessage', { threadId, channel: 'web', body })
+  }
+  return { db, join, as, refusal, run, aiSays, ask, ready }
+}
+
+test('a customer sees only their own chat, a broker sees everyone who asked', async () => {
+  const office = makeOffice()
+  const [ana, ben, cat] = [office.join('a', 'Ana Lee', 'customer'), office.join('b', 'Ben Wu', 'customer'), office.join('c', 'Cat Doe', 'customer')]
+  const broker = office.join('s', 'Noor S', 'broker')
+  await office.ask(ana, 'I moved')
+  const bens = await office.ask(ben, 'hello')
+  expect((await office.as(ana, 'getDesk', {})).threads.map((t) => t.customerName)).toEqual(['Ana Lee'])
+  // Cat signed in but has not asked anything.
+  expect((await office.as(broker, 'getDesk', {})).threads.map((t) => t.customerName).toSorted()).toEqual(['Ana Lee', 'Ben Wu'])
+
+  const threadId = bens.thread.id
+  expect(await office.refusal(ana, 'getThread', { threadId })).toBe('NotFound')
+  expect(await office.refusal(ana, 'customerMessage', { threadId, channel: 'web', body: 'hi' })).toBe('NotFound')
+  expect([ana, cat, ben, broker].map((p) => maySee(office.db, p, threadId))).toEqual([false, false, true, true])
+})
+
+test('nobody can act without signing in, or outside their role', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  const broker = office.join('s', 'Noor S', 'broker')
+  const { thread } = await office.ask(ana, 'hello')
+  const at = { threadId: thread.id, expectedVersion: thread.version, brokerId: 's' as never }
+  for (const name of ['getDesk', 'startChat'] as const) expect(await office.refusal(null, name, {})).toBe('SignedOut')
+  expect(await office.refusal(ana, 'takeOver', at)).toBe('NotAllowed')
+  expect(await office.refusal(ana, 'handBack', at)).toBe('NotAllowed')
+  expect(await office.refusal(ana, 'brokerReply', { ...at, body: 'I am the broker' })).toBe('NotAllowed')
+  expect(await office.refusal(ana, 'resolveApproval', { ...at, approvalId: 'x' as never, decision: 'approve', body: '' })).toBe('NotAllowed')
+  expect(await office.refusal(broker, 'customerMessage', { threadId: thread.id, channel: 'web', body: 'YES 1234' })).toBe('NotAllowed')
+})
+
+test('a broker acts under their own name, even if the request names someone else', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  const noor = office.join('n', 'Noor S', 'broker')
+  office.join('p', 'Parsa Y', 'broker')
+  const { thread } = await office.ask(ana, 'hello')
+  const taken = await office.as(noor, 'takeOver', { threadId: thread.id, expectedVersion: thread.version, brokerId: 'p' as never })
+  expect(taken.thread.state).toEqual({ _tag: 'BrokerHandling', brokerId: 'n' })
+  const replied = await office.as(noor, 'brokerReply', { threadId: thread.id, expectedVersion: taken.thread.version, brokerId: 'p' as never, body: 'Hi Ana' })
+  expect(replied.messages.at(-1)).toMatchObject({ sender: 'broker', senderName: 'Noor S' })
+})
+
+test('taking over a real customer blocks Ava, and the customer never sees the blocked words', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  const noor = office.join('n', 'Noor S', 'broker')
+  const { thread } = await office.ask(ana, 'hello')
+  await office.aiSays({ reply: 'Secret draft' })
+  const typing = await office.as(ana, 'getThread', { threadId: thread.id })
+  expect(typing.drafts).toMatchObject([{ status: 'typing', body: '' }])
+  const seen = await office.as(noor, 'getThread', { threadId: thread.id })
+  expect(seen.drafts.at(-1)?.body).toBe('Secret draft')
+  await office.as(noor, 'takeOver', { threadId: thread.id, expectedVersion: seen.thread.version, brokerId: 'n' as never })
+  office.db.exec(`UPDATE drafts SET due_at = '2000-01-01T00:00:00Z'`)
+  await office.run(Desk.settleDrafts)
+  expect((await office.as(noor, 'getThread', { threadId: thread.id })).drafts.at(-1)?.status).toBe('blocked')
+  const after = JSON.stringify(await office.as(ana, 'getThread', { threadId: thread.id }))
+  expect(after).not.toContain('Secret draft')
+})
+
+test('a customer never gets the broker draft, the log, or a code that was not sent', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  const noor = office.join('n', 'Noor S', 'broker')
+  await office.ask(ana, 'I moved')
+  await office.aiSays({ action: 'start_change', change: 'Change the address', reply: 'Congrats!' })
+  const threadId = (await office.as(ana, 'getDesk', {})).threads[0]!.id
+  expect((await office.as(ana, 'getThread', { threadId })).thread.request).toMatchObject({ _tag: 'AwaitingCode', code: '' })
+  const view = await office.ask(ana, 'am I covered for a flood?')
+  expect(view).toMatchObject({ approvals: [], events: [] })
+  expect((await office.as(noor, 'getThread', { threadId })).approvals).toHaveLength(1)
+})
+
+test('STOP ends a chat for good, and only the customer can open a new one', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  await office.ask(ana, 'hello')
+  expect(await office.refusal(ana, 'startChat', {})).toBe('NotAllowed')
+  await office.ask(ana, 'STOP')
+  const fresh = await office.as(ana, 'startChat', {})
+  expect(fresh.thread.state._tag).toBe('AvaHandling')
+  expect((await office.as(ana, 'getDesk', {})).threads[0]?.id).toBe(fresh.thread.id)
+})
+
+test('in the web chat Ava asks for a licence number right there, and it is hidden', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  await office.ask(ana, 'my wife drives it too')
+  await office.aiSays({ action: 'add_driver', reply: '' })
+  office.db.exec(`UPDATE drafts SET due_at = '2000-01-01T00:00:00Z'`)
+  await office.run(Desk.settleDrafts)
+  const view = await office.ask(ana, 'L4821-95310-00426')
+  expect(view.messages.map((m) => m.body).join()).not.toContain('iMessage')
+  expect(view.messages.at(-1)?.body).toContain('••••')
+  expect(view.thread.request._tag).toBe('AwaitingCode')
+})
+
+test('the AI gets a first name only', async () => {
+  const office = makeOffice()
+  await office.ask(office.join('a', 'Ana Verylongname', 'customer'), 'hello')
+  const prompt = JSON.stringify(await office.run(Desk.pendingTurns))
+  expect(prompt).toContain('Ana')
+  expect(prompt).not.toContain('Verylongname')
+})
+
+test('a session ends on sign out and after a week, and signing in again keeps the chat', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  const hash = 'hash-a-customer'
+  expect(whoIs(office.db, new Date(), hash)).toEqual(ana)
+  expect(whoIs(office.db, new Date(Date.now() + SESSION_MS + 1000), hash)).toBeNull()
+  expect(whoIs(office.db, new Date(), 'made up')).toBeNull()
+  await office.ask(ana, 'hello')
+  signOut(office.db, hash)
+  expect(whoIs(office.db, new Date(), hash)).toBeNull()
+  office.join('a', 'Ana Lee', 'customer')
+  expect((await office.as(ana, 'getDesk', {})).threads).toHaveLength(1)
+})
+
+test('a signed-out request gets a 401', async () => {
+  const office = makeOffice()
+  expect(await handleOfficeRpc((e) => Effect.runPromiseExit(office.ready(e)), null, 'getDesk', {})).toMatchObject({ status: 401, changed: false })
+})
+
+/* ---------------- signing in with Google ---------------- */
+
+const SITE = 'https://desk.test'
+const keys = { id: 'client-1', secret: 'secret-1' }
+const jwt = (claims: object) => `x.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.x`
+
+async function attempt(change: { claims?: object; state?: string; query?: string; cookie?: string; status?: number } = {}, as = 'broker') {
+  const start = await startSignIn(new URL(`${SITE}/auth/google?as=${as}`), keys)
+  const google = new URL(start.headers.get('location')!)
+  const cookie = change.cookie ?? start.headers.getSetCookie()[0]!.split(';')[0]!
+  const claims = { iss: 'https://accounts.google.com', aud: 'client-1', exp: Date.now() / 1000 + 600, nonce: google.searchParams.get('nonce'), sub: '42', name: 'Zoë Tran', ...change.claims }
+  const fetcher = vi.fn(async () => Response.json({ id_token: jwt(claims) }, { status: change.status ?? 200 }))
+  const url = new URL(`${SITE}/auth/callback?state=${change.state ?? google.searchParams.get('state')}${change.query ?? '&code=abc'}`)
+  const save = vi.fn(async () => {})
+  const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const response = await finishSignIn(new Request(url, { headers: { cookie } }), url, keys, save, { fetcher: fetcher as unknown as typeof fetch })
+  quiet.mockRestore()
+  return { google, response, save, fetcher }
+}
+
+test('a good sign-in saves the person and sets a private cookie', async () => {
+  const { google, response, save, fetcher } = await attempt()
+  expect(google.searchParams.get('scope')).toBe('openid profile')
+  expect(google.searchParams.get('code_challenge_method')).toBe('S256')
+  expect(google.toString()).not.toContain('secret-1')
+  const sent = new URLSearchParams(String((fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].body))
+  expect(await hashToken(sent.get('code_verifier')!)).toBe(google.searchParams.get('code_challenge'))
+
+  const session = response.headers.getSetCookie().find((c) => c.startsWith('bd_session='))!
+  for (const flag of ['HttpOnly', 'Secure', 'SameSite=Lax']) expect(session).toContain(flag)
+  const token = sessionToken(new Request(SITE, { headers: { cookie: session.split(';')[0]! } }))!
+  // Only the hash is stored.
+  expect(save).toHaveBeenCalledWith(await hashToken(token), { id: 'google-42', name: 'Zoë Tran', role: 'broker' })
+  expect(response.headers.get('location')).toBe('/desk')
+})
+
+test('anything but an exact "broker" signs in as a customer', async () => {
+  expect((await attempt({}, 'admin')).save).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ role: 'customer' }))
+})
+
+test.each([
+  ['a state that does not match', { state: 'wrong' }],
+  ['no cookie from this browser', { cookie: 'x=y' }],
+  ['pressing cancel', { query: '&error=access_denied' }],
+  ['no code', { query: '' }],
+  ['Google saying no', { status: 400 }],
+  ['a token for another app', { claims: { aud: 'other-app' } }],
+  ['a token from someone else', { claims: { iss: 'https://evil.test' } }],
+  ['an old token', { claims: { exp: 1 } }],
+  ['a replayed token', { claims: { nonce: 'other' } }],
+  ['a token without an id', { claims: { sub: undefined } }],
+])('sign-in fails safely with %s', async (_name, change) => {
+  const { response, save } = await attempt(change)
+  expect(save).not.toHaveBeenCalled()
+  expect(response.headers.get('location')).toMatch(/^\/desk\?problem=/)
+  expect(response.headers.getSetCookie().some((c) => c.startsWith('bd_session='))).toBe(false)
+})
+
+test('without keys the page says sign-in is off', async () => {
+  expect((await startSignIn(new URL(`${SITE}/auth/google`), { id: '', secret: '' })).headers.get('location')).toBe('/desk?problem=setup')
+})
+
+test('other sites cannot call the office', () => {
+  const url = new URL(`${SITE}/api/office/rpc/takeOver`)
+  const from = (origin: string, type = 'application/json') => checkRequest(new Request(url, { method: 'POST', headers: { origin, 'content-type': type } }), url)
+  expect(from('https://evil.test')?.status).toBe(403)
+  expect(from(SITE, 'text/plain')?.status).toBe(415)
+  expect(from(SITE)).toBeNull()
+  expect(checkRequest(new Request(url), url)?.status).toBe(405)
+})

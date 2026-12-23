@@ -1,7 +1,7 @@
 import type { Broker, Channel, ThreadState } from '../../domain/model'
 import type { Tone } from '../ui'
 
-export const CHANNELS: Record<Channel, string> = { imessage: 'iMessage', sms: 'SMS', email: 'Email', phone: 'Phone call (as text)' }
+export const CHANNELS: Record<Channel, string> = { web: 'Web chat', imessage: 'iMessage', sms: 'SMS', email: 'Email', phone: 'Phone call (as text)' }
 
 export function whoIsInCharge(state: ThreadState, brokers: ReadonlyArray<Broker>): { name: string; detail: string; tone: Tone } {
   switch (state._tag) {

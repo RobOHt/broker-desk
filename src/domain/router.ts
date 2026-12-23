@@ -1,7 +1,19 @@
 import { Cause, Effect, Exit, Option, Schema } from 'effect'
-import { contract, isProcedure, type Input, type Output, type Procedure } from './contract'
+import {
+  contract,
+  isProcedure,
+  officeContract,
+  type Input,
+  type OfficeInput,
+  type OfficeOutput,
+  type OfficeProcedure,
+  type Output,
+  type Procedure,
+} from './contract'
 import * as Desk from './desk'
 import { HTTP_STATUS, InvalidInput, type DeskError } from './errors'
+import type { Person } from './model'
+import { isOfficeProcedure, officeCall } from './office'
 import * as Peter from './peter/service'
 import type { SqlDb } from './sql'
 
@@ -44,16 +56,11 @@ const failure = (status: number, tag: string, message: string): HttpResult => ({
   changed: false,
 })
 
-/** `run` is the runtime's runPromiseExit, so an expected error and a crash stay separate. */
-export async function handleRpc(
-  run: <A>(effect: Effect.Effect<A, DeskError, SqlDb>) => Promise<Exit.Exit<A, DeskError>>,
-  name: string,
-  raw: unknown,
-): Promise<HttpResult> {
-  if (!isProcedure(name)) return failure(404, 'NotFound', 'Unknown request.')
-  const exit = await run(callProcedure(name, raw))
-  return Exit.match(exit, {
-    onSuccess: (data) => ({ status: 200, body: { ok: true, data }, changed: contract[name].mutates }),
+export type Run = <A>(effect: Effect.Effect<A, DeskError, SqlDb>) => Promise<Exit.Exit<A, DeskError>>
+
+const respond = (exit: Exit.Exit<unknown, DeskError>, name: string, mutates: boolean): HttpResult =>
+  Exit.match(exit, {
+    onSuccess: (data) => ({ status: 200, body: { ok: true, data }, changed: mutates }),
     onFailure: (cause) =>
       Option.match(Cause.findErrorOption(cause), {
         onSome: (error) => failure(HTTP_STATUS[error._tag], error._tag, error.message),
@@ -64,4 +71,23 @@ export async function handleRpc(
         },
       }),
   })
+
+/** `run` is the runtime's runPromiseExit, so an expected error and a crash stay separate. */
+export async function handleRpc(run: Run, name: string, raw: unknown): Promise<HttpResult> {
+  if (!isProcedure(name)) return failure(404, 'NotFound', 'Unknown request.')
+  return respond(await run(callProcedure(name, raw)), name, contract[name].mutates)
+}
+
+/** The same for people who signed in. `me` comes from the session. */
+export async function handleOfficeRpc(run: Run, me: Person | null, name: string, raw: unknown): Promise<HttpResult> {
+  if (!isOfficeProcedure(name)) return failure(404, 'NotFound', 'Unknown request.')
+  return respond(await run(callOffice(me, name, raw)), name, officeContract[name].mutates)
+}
+
+function callOffice<P extends OfficeProcedure>(me: Person | null, name: P, raw: unknown): Effect.Effect<OfficeOutput<P>, DeskError, SqlDb> {
+  const input = officeContract[name].input as unknown as Schema.Codec<OfficeInput<P>, unknown>
+  return Schema.decodeUnknownEffect(input)(raw).pipe(
+    Effect.mapError(() => new InvalidInput({ message: 'Something in that request is missing or too long.' })),
+    Effect.flatMap((decoded) => officeCall(me, name, decoded)),
+  )
 }

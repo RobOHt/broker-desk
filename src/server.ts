@@ -1,15 +1,27 @@
 import { env, exports } from 'cloudflare:workers'
 import { createStartHandler, defaultStreamHandler } from '@tanstack/react-start/server'
 import { AiBudgetDO } from './server/ai-budget'
+import { endSession, finishSignIn, hashToken, sessionToken, startSignIn } from './server/auth'
+import { refuse } from './server/desk-object'
 import { BrokerWorkspaceDO } from './server/durable-object'
+import { OfficeDO, SESSION_HEADER } from './server/office-object'
 import { checkRequest, NETWORK_HEADER, networkOf, visitorCookie, visitorFrom } from './server/visitor'
 
-export { AiBudgetDO, BrokerWorkspaceDO }
+export { AiBudgetDO, BrokerWorkspaceDO, OfficeDO }
 
 const page = createStartHandler(defaultStreamHandler)
+const office = () => exports.OfficeDO.getByName('office')
 
-const refuse = (status: number, tag: string, message: string) =>
-  Response.json({ ok: false, error: { tag, message } }, { status })
+async function signInPages(request: Request, url: URL): Promise<Response> {
+  const keys = { id: env.GOOGLE_CLIENT_ID ?? '', secret: env.GOOGLE_CLIENT_SECRET ?? '' }
+  if (url.pathname === '/auth/google' && request.method === 'GET') return startSignIn(url, keys)
+  if (url.pathname === '/auth/callback' && request.method === 'GET') {
+    return finishSignIn(request, url, keys, (hash, person) => office().signIn(hash, person))
+  }
+  // POST only, and only from this site, so a link elsewhere can't sign you out.
+  if (url.pathname === '/auth/sign-out' && request.method === 'POST') return endSession(request, url, (hash) => office().signOut(hash))
+  return refuse(404, 'NotFound', 'Unknown page.')
+}
 
 export default {
   async fetch(request: Request): Promise<Response> {
@@ -17,15 +29,24 @@ export default {
     if (url.pathname === '/api/health') return Response.json({ ok: true, service: 'broker-desk' })
 
     const visitor = visitorFrom(request)
-    if (url.pathname.startsWith('/api/')) {
+    const isApi = url.pathname.startsWith('/api/')
+    if (isApi || url.pathname.startsWith('/auth/')) {
       const problem = checkRequest(request, url)
       if (problem !== null) return refuse(problem.status, problem.tag, problem.message)
-      if (visitor === null) return refuse(401, 'NoVisitor', 'Open the page first. This demo needs one cookie to keep your copy private.')
       const network = await networkOf(request)
       const { success } = await env.REQUEST_LIMIT.limit({ key: network })
       if (!success) return refuse(429, 'TooManyRequests', 'That is a lot of requests. Please wait a minute.')
+      if (!isApi) return signInPages(request, url)
+
       const forwarded = new Request(request)
       forwarded.headers.set(NETWORK_HEADER, network)
+      if (url.pathname.startsWith('/api/office/')) {
+        const token = sessionToken(request)
+        if (token === null) return refuse(401, 'SignedOut', 'Please sign in first.')
+        forwarded.headers.set(SESSION_HEADER, await hashToken(token))
+        return office().fetch(forwarded)
+      }
+      if (visitor === null) return refuse(401, 'NoVisitor', 'Open the page first. This demo needs one cookie to keep your copy private.')
       return exports.BrokerWorkspaceDO.getByName(`visitor:${visitor}`).fetch(forwarded)
     }
 

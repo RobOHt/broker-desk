@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react'
-import type { Draft, Message, ThreadView } from '../../domain/model'
+import type { Broker, Draft, Message, ThreadView } from '../../domain/model'
 import { colors, media, radii } from '../../styles/tokens.stylex'
 import { Card } from '../ui'
 import { CHANNELS, whoIsInCharge } from './labels'
@@ -100,7 +100,7 @@ function UnsentReply({ draft, cutOff }: { draft: Draft; cutOff: boolean }) {
     ? 'Ava (AI) · Blocked, never sent'
     : cutOff
       ? 'Ava (AI) · Cut off'
-      : typed === ''
+      : draft.status === 'thinking' || (typed === '' && draft.body !== '')
         ? 'Ava (AI) is thinking…'
         : 'Ava (AI) is typing…'
   return (
@@ -114,7 +114,8 @@ function UnsentReply({ draft, cutOff }: { draft: Draft; cutOff: boolean }) {
   )
 }
 
-export function Conversation({ view, ...owner }: OwnerActions & { view: ThreadView }) {
+/** Without `owner` it is the customer's own view, so there is nothing to take over. */
+export function Conversation({ view, brokers, owner }: { view: ThreadView; brokers: ReadonlyArray<Broker>; owner?: OwnerActions }) {
   const log = useRef<HTMLDivElement>(null)
   const items = timeline(view)
   const { customerName, state, version } = view.thread
@@ -125,13 +126,19 @@ export function Conversation({ view, ...owner }: OwnerActions & { view: ThreadVi
     <Card style={s.card}>
       <div {...stylex.props(s.head)}>
         <div>
-          <h2 {...stylex.props(s.title)}>Chat with {customerName}</h2>
-          <p {...stylex.props(s.status, s.small)}>
-            In charge: <strong>{whoIsInCharge(state, owner.brokers).name}</strong>. Version {version}.
-          </p>
+          <h2 {...stylex.props(s.title)}>{owner === undefined ? 'Your chat' : `Chat with ${customerName}`}</h2>
+          {owner === undefined ? (
+            <p data-testid="helper" {...stylex.props(s.status)}>
+              {state._tag === 'NeedsBroker' ? 'A broker has been asked to join.' : <>Talking to: <strong>{whoIsInCharge(state, brokers).name}</strong></>}
+            </p>
+          ) : (
+            <p {...stylex.props(s.status, s.small)}>
+              In charge: <strong>{whoIsInCharge(state, brokers).name}</strong>. Version {version}.
+            </p>
+          )}
         </div>
         <div {...stylex.props(s.small, s.action)}>
-          <OwnerButton state={state} {...owner} />
+          {owner !== undefined && <OwnerButton state={state} {...owner} />}
         </div>
       </div>
       <div ref={log} role="log" aria-label="Messages" tabIndex={0} {...stylex.props(s.log)}>

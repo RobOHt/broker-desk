@@ -15,6 +15,7 @@ import {
 import {
   ApprovalRow,
   AuditEvent,
+  Broker as BrokerSchema,
   Draft,
   Message,
   ThreadId,
@@ -64,6 +65,7 @@ const approvalFromRow = Schema.decodeUnknownSync(ApprovalRow)
 const messageFromRow = Schema.decodeUnknownSync(Message)
 const draftFromRow = Schema.decodeUnknownSync(Draft)
 const eventFromRow = Schema.decodeUnknownSync(AuditEvent)
+const brokerFromRow = Schema.decodeUnknownSync(BrokerSchema)
 const threadId = Schema.decodeUnknownSync(ThreadId)
 
 export interface Entry {
@@ -181,11 +183,24 @@ function checkVersion(thread: Thread, expected: number): Result.Result<Thread, V
       )
 }
 
-function findBroker(id: BrokerId): Result.Result<Broker, UnknownBroker> {
-  const broker = BROKERS.find((b) => b.id === id)
-  return broker === undefined
+export const listBrokers = (db: SqlExecutor): ReadonlyArray<Broker> => db.exec('SELECT * FROM brokers ORDER BY rowid').map((row) => brokerFromRow(row))
+
+export function saveBroker(db: SqlExecutor, broker: Broker): void {
+  db.exec(
+    `INSERT INTO brokers (id, name, licence, role) VALUES (?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET name = excluded.name, licence = excluded.licence, role = excluded.role`,
+    broker.id,
+    broker.name,
+    broker.licence,
+    broker.role,
+  )
+}
+
+function findBroker(db: SqlExecutor, id: BrokerId): Result.Result<Broker, UnknownBroker> {
+  const row = db.exec('SELECT * FROM brokers WHERE id = ?', id)[0]
+  return row === undefined
     ? Result.fail(new UnknownBroker({ message: 'That broker is not on this team.' }))
-    : Result.succeed(broker)
+    : Result.succeed(brokerFromRow(row))
 }
 
 const optedOut = () => new CustomerOptedOut({ message: 'This customer opted out. Messages can’t be sent.' })
@@ -244,7 +259,7 @@ const command = <A, E>(
  * Set up
  * ------------------------------------------------------------------ */
 
-function openChat(db: SqlExecutor, now: Date, template: ChatTemplate, scenarioId: string | null): Thread {
+export function openChat(db: SqlExecutor, now: Date, template: ChatTemplate, scenarioId: string | null, customerId: string | null = null): Thread {
   const at = now.toISOString()
   const thread: Thread = {
     id: threadId(crypto.randomUUID()),
@@ -259,12 +274,13 @@ function openChat(db: SqlExecutor, now: Date, template: ChatTemplate, scenarioId
     updatedAt: at,
   }
   db.exec(
-    `INSERT INTO threads (id, customer_name, channel, scenario_id, state, request, policy, version, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO threads (id, customer_name, channel, scenario_id, customer_id, state, request, policy, version, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     thread.id,
     thread.customerName,
     thread.channel,
     scenarioId,
+    customerId,
     JSON.stringify(thread.state),
     JSON.stringify(thread.request),
     JSON.stringify(thread.policy),
@@ -274,7 +290,7 @@ function openChat(db: SqlExecutor, now: Date, template: ChatTemplate, scenarioId
   )
   for (const m of template.messages(thread.request)) addMessage(db, at, { thread, channel: template.channel, ...m })
   if (template.approval !== undefined) addApproval(db, at, thread, { channel: template.channel, ...template.approval })
-  record(db, at, { threadId: thread.id, actor: 'System', event: 'CHAT_OPENED', detail: 'Example chat created.', after: 1 })
+  record(db, at, { threadId: thread.id, actor: 'System', event: 'CHAT_OPENED', detail: customerId === null ? 'Example chat created.' : 'Chat opened.', after: 1 })
   return thread
 }
 
@@ -282,6 +298,7 @@ function openChat(db: SqlExecutor, now: Date, template: ChatTemplate, scenarioId
 export function initDesk(db: SqlExecutor, now: Date): void {
   db.transaction(() => {
     migrate(db)
+    for (const broker of BROKERS) saveBroker(db, broker)
     if (db.exec('SELECT id FROM threads LIMIT 1').length > 0) return
     for (const template of STARTING_CHATS) openChat(db, now, template, null)
   })
@@ -291,24 +308,34 @@ export function initDesk(db: SqlExecutor, now: Date): void {
  * Reads
  * ------------------------------------------------------------------ */
 
-export const getWorkspace = Effect.gen(function* () {
-  const db = yield* SqlDb
-  const threads = db
-    .exec('SELECT * FROM threads ORDER BY updated_at DESC, rowid DESC LIMIT ?', MAX_THREADS)
-    .map((row) => threadFromRow(camelRow(row)))
+export function viewWorkspace(db: SqlExecutor, where = '1 = 1', ...params: ReadonlyArray<string>): WorkspaceView {
+  const rows = db.exec(
+    `SELECT *, (SELECT body FROM messages WHERE thread_id = threads.id AND sender <> 'system' ORDER BY seq DESC LIMIT 1) AS last_message
+     FROM threads WHERE ${where} ORDER BY updated_at DESC, rowid DESC LIMIT ?`,
+    ...params,
+    MAX_THREADS,
+  )
   return {
-    brokers: BROKERS,
+    brokers: listBrokers(db),
     citations: EDWARD_CITATIONS,
-    threads: threads.map((t) => ({
-      id: t.id,
-      customerName: t.customerName,
-      covers: t.policy.covers,
-      scenarioId: t.scenarioId,
-      state: t.state,
-      version: t.version,
-      updatedAt: t.updatedAt,
-    })),
-  } satisfies WorkspaceView
+    threads: rows.map((row) => {
+      const t = threadFromRow(camelRow(row))
+      return {
+        id: t.id,
+        customerName: t.customerName,
+        covers: t.policy.covers,
+        scenarioId: t.scenarioId,
+        state: t.state,
+        version: t.version,
+        updatedAt: t.updatedAt,
+        lastMessage: typeof row.last_message === 'string' ? row.last_message : null,
+      }
+    }),
+  }
+}
+
+export const getWorkspace = Effect.gen(function* () {
+  return viewWorkspace(yield* SqlDb)
 }).pipe(Effect.withSpan('Desk.getWorkspace'))
 
 export const getThread = (input: { readonly threadId: ThreadId }) =>
@@ -355,7 +382,9 @@ export const customerMessage = (input: {
     if (Result.isFailure(found)) return Result.fail(found.failure)
     const thread = found.success
     const count = Number(db.exec('SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?', thread.id)[0]?.n ?? 0)
-    if (count >= MAX_MESSAGES_PER_THREAD) return Result.fail(new LimitReached({ message: 'This example chat is full. Start a new one.' }))
+    // Example chats are small. A signed-in customer keeps one chat for longer.
+    const signedIn = db.exec('SELECT customer_id FROM threads WHERE id = ?', thread.id)[0]?.customer_id !== null
+    if (count >= (signedIn ? 5 : 1) * MAX_MESSAGES_PER_THREAD) return Result.fail(new LimitReached({ message: 'This chat is full. Start a new one.' }))
 
     // Mask first. Nothing below ever sees the real number.
     const masked = maskPii(input.body.trim())
@@ -402,7 +431,7 @@ export const customerMessage = (input: {
         break
       }
       case 'AvaReplies': {
-        if (aiEnabled && thread.scenarioId === null && aiMayHelp(decision) && aiTurnsToday(db, date) < AI_TURNS_PER_DAY) {
+        if (aiEnabled && thread.scenarioId === null && aiMayHelp(decision) && aiTurnsToday(db, date, signedIn ? thread.id : null) < AI_TURNS_PER_DAY) {
           say(null)
           const saved = saveThread(db, now, thread, {})
           // Two messages in a row get one answer that covers both.
@@ -445,9 +474,10 @@ export const customerMessage = (input: {
 
 const AI_ASKED = 'AVA_ASKED_AI'
 
-function aiTurnsToday(db: SqlExecutor, date: Date): number {
+/** Per signed-in customer, or for a visitor's whole private copy. */
+function aiTurnsToday(db: SqlExecutor, date: Date, thread: ThreadId | null): number {
   const since = new Date(date.getTime() - 24 * 60 * 60 * 1000).toISOString()
-  return Number(db.exec('SELECT COUNT(*) AS n FROM audit_events WHERE event = ? AND created_at > ?', AI_ASKED, since)[0]?.n ?? 0)
+  return Number(db.exec('SELECT COUNT(*) AS n FROM audit_events WHERE event = ? AND created_at > ? AND (? IS NULL OR thread_id = ?)', AI_ASKED, since, thread, thread)[0]?.n ?? 0)
 }
 
 function decideContext(db: SqlExecutor, now: Date, thread: Pick<Thread, 'id'>): DecideContext {
@@ -522,7 +552,7 @@ function settleTurn(db: SqlExecutor, date: Date, draftId: string, answer: AiAnsw
 
   const text = String(row.inbound)
   const context = decideContext(db, date, thread)
-  const fromAi = answer.ok ? decideFromAi(thread, text, answer.choice, context) : null
+  const fromAi = answer.ok ? decideFromAi(thread, { text, channel: draft.channel }, answer.choice, context) : null
   const decision = fromAi ?? decideInbound(thread, { text, pii: [], channel: draft.channel }, context)
   const source = answer.ok ? `Written by ${answer.model}` : 'Scripted backup reply'
   record(db, now, {
@@ -661,7 +691,7 @@ export const takeOver = (input: {
     'takeOver',
     (db, date): Result.Result<ThreadView, NotFound | UnknownBroker | CustomerOptedOut | VersionConflict> => {
       const now = date.toISOString()
-      const broker = findBroker(input.brokerId)
+      const broker = findBroker(db, input.brokerId)
       if (Result.isFailure(broker)) return Result.fail(broker.failure)
       const found = findThread(db, input.threadId)
       if (Result.isFailure(found)) return Result.fail(found.failure)
@@ -700,7 +730,7 @@ function brokerInCharge(
   event: string,
   input: { readonly threadId: ThreadId; readonly expectedVersion: number; readonly brokerId: BrokerId },
 ): Result.Result<{ thread: Thread; broker: Broker }, NotFound | UnknownBroker | CustomerOptedOut | NotYourChat | VersionConflict> {
-  const broker = findBroker(input.brokerId)
+  const broker = findBroker(db, input.brokerId)
   if (Result.isFailure(broker)) return Result.fail(broker.failure)
   const found = findThread(db, input.threadId)
   if (Result.isFailure(found)) return Result.fail(found.failure)
@@ -789,7 +819,7 @@ export const resolveApproval = (input: {
       date,
     ): Result.Result<ThreadView, NotFound | UnknownBroker | AlreadyResolved | CustomerOptedOut | VersionConflict> => {
       const now = date.toISOString()
-      const found = findBroker(input.brokerId)
+      const found = findBroker(db, input.brokerId)
       if (Result.isFailure(found)) return Result.fail(found.failure)
       const broker = found.success
       const row = db.exec('SELECT * FROM approvals WHERE id = ?', input.approvalId)[0]

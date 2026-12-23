@@ -19,7 +19,7 @@ const s = stylex.create({
     borderBottomColor: colors.border,
   },
   brand: { fontSize: 18, fontWeight: 700, display: { default: 'inline', [media.phone]: 'none' } },
-  nav: { display: 'flex', gap: { default: 4, [media.phone]: 0 }, flexGrow: 1 },
+  nav: { display: 'flex', flexWrap: 'wrap', gap: { default: 4, [media.phone]: 0 }, flexGrow: 1 },
   link: {
     display: 'flex',
     alignItems: 'center',
@@ -39,7 +39,8 @@ const s = stylex.create({
 })
 
 const LINKS = [
-  { to: '/', label: 'Chats' },
+  { to: '/desk', label: 'Live desk' },
+  { to: '/', label: 'Examples' },
   { to: '/peter', label: 'Call checker' },
   { to: '/audit', label: 'History' },
 ] as const

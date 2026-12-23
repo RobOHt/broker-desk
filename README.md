@@ -2,7 +2,10 @@
 
 A demo of one problem: **an AI and a human broker share the same customer chat. When the broker steps in, the AI has to stop, even halfway through a reply.**
 
-Live: https://broker-desk.robinzhongsh2.workers.dev (no login)
+Live: https://broker-desk.robinzhongsh2.workers.dev
+
+- **Live desk:** sign in with Google as a customer or a broker. Customers ask Ava. Brokers see every chat as it happens and can take over.
+- **Examples:** 12 short stories that play by themselves. No sign-in.
 
 ![Sam takes over while Ava is typing](docs/screenshots/takeover.png)
 
@@ -12,7 +15,7 @@ Live: https://broker-desk.robinzhongsh2.workers.dev (no login)
 - **Real AI:** Ava in the open chats. Claude Haiku 5.5, called through OpenRouter.
 - **Scripted:** Ava's lines in the 12 examples, so they play the same way every time. The script is also her backup when the AI is down, slow, over budget, or writes something it should not.
 - **Fixed rules:** Peter, the call checker, uses 13 text rules. No AI model there either.
-- **Made up:** every person, policy and licence number. Nothing connects to a real carrier, phone line or broker system.
+- **Made up:** every policy and licence number, and every person in the examples. Nothing connects to a real carrier, phone line or broker system.
 
 ## Try it
 
@@ -57,7 +60,17 @@ The AI understands and words things. It does not decide who may speak, and it ca
 4. The draft still goes through the same check at send time. Taking over while she is thinking blocks her too.
 5. After 8 seconds without an answer, the script replies. The history says who wrote each reply and why.
 
-Because the site is public and I pay for each answer, there are limits: 60 answers per visitor and 200 per network each day, 2,000 for the whole site (about $0.30), and a hard limit on the key itself. After a limit, Ava uses her script.
+### Signing in
+
+Google sign-in is the only way in (OpenID Connect with PKCE). We ask for a name and an id, not an email.
+
+- Who you are always comes from the session. A request that names another broker is still done under your own name.
+- A customer can open only their own chat. Another chat's address gives the same answer as one that doesn't exist, and live updates follow the same rule.
+- Customers never receive Ava's unsent or blocked words, a broker's draft, or the log.
+- The session cookie is HttpOnly and lasts a week. The database keeps only its hash.
+- If nobody writes for a week, the live desk deletes everything.
+
+Because the site is public and I pay for each answer, there are limits: 60 answers per person and 200 per network each day, 2,000 for the whole site (about $0.30), and a hard limit on the key itself. After a limit, Ava uses her script.
 
 Each command is one SQLite transaction. A refused command changes nothing except the history, which records the refusal. Database triggers stop history rows from being edited or deleted.
 
@@ -68,6 +81,8 @@ Each visitor gets a private copy of the demo through a random HttpOnly cookie. T
 | [`src/domain/decide.ts`](src/domain/decide.ts) | Every rule about who may do what. Pure functions |
 | [`src/domain/desk.ts`](src/domain/desk.ts) | The commands, one transaction each |
 | [`src/domain/peter/`](src/domain/peter) | Call checker: rules, scoring, sample calls |
+| [`src/domain/office.ts`](src/domain/office.ts) | The live desk: who may see and do what |
+| [`src/server/auth.ts`](src/server/auth.ts) | Google sign-in and sessions |
 | [`src/domain/ava-ai.ts`](src/domain/ava-ai.ts) | What the AI is asked, and the check on its answer |
 | [`src/server/ava-client.ts`](src/server/ava-client.ts) | The call to the AI. Every failure comes back as a value |
 | [`src/server/ai-budget.ts`](src/server/ai-budget.ts) | Daily limits on AI answers |
@@ -86,6 +101,7 @@ npm run check   # types, lint, tests, build
 - **Ownership:** 300 random sequences of messages, takeovers, hand backs and STOPs. Ava must never send while she is not in charge.
 - **Takeover mid-reply:** Ava's reply is paused in flight, a broker takes over, then the reply resumes and must be blocked.
 - **AI:** 200 random orders of messages, AI answers, AI failures and takeovers. Also late, repeated, badly formatted and rule-breaking answers. These use a fake AI, so they are free and always the same.
+- **Sign-in:** ten ways a Google sign-in can go wrong, and who may read or do what on the live desk.
 - **Failure:** a crash in the middle of a command leaves nothing half saved.
 
 ### How good is the AI?
@@ -121,13 +137,18 @@ npm install
 npm run dev     # http://localhost:3000
 ```
 
-For the real AI, put `OPENROUTER_API_KEY=...` in a file called `.env`. Without it, everything still works and Ava uses her script.
+Settings go in a file called `.env`. All are optional:
+
+- `OPENROUTER_API_KEY` for the real AI. Without it, Ava uses her script.
+- `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` for signing in. In Google Cloud, allow the address `<your site>/auth/callback`. Without them, only the examples work.
 
 There is a `Dockerfile` too. It has not been tested since the rewrite.
 
 ## Known gaps
 
-- No login. Anyone can act as any broker inside their own copy. A real version needs accounts and licence checks.
+- **Anyone can sign in as a broker** and read the customers' chats. That is on purpose, so people can try both sides, and the page says so. A real version needs an approved list of brokers and licence checks.
+- In the examples, anyone can act as any broker inside their own copy.
+- One shared office for everyone. There are no separate brokerages, and no way to delete a single chat.
 - One person can still create many copies by clearing cookies. Requests are limited to 600 a minute per network.
 - Messages in the open chats go to OpenRouter and an AI provider. The request only allows providers that do not collect the data, but this is a demo, so don't type anything private.
 - No real text messages. The channels are labels.

@@ -3,21 +3,25 @@ export interface LiveEvent {
   readonly version: number | null
 }
 
-const MAX_CLIENTS = 8
+const DEFAULT_CLIENTS = 8
 const MAX_QUEUED = 32
 const HEARTBEAT_MS = 20_000
 const MAX_AGE_MS = 5 * 60_000
 
 /** Server-sent events with a client limit, a queue limit and an age limit. */
 export class LiveUpdates {
+  constructor(private readonly maxClients = DEFAULT_CLIENTS) {}
+
   private readonly clients = new Set<{
+    readonly wants: (event: LiveEvent) => boolean
     readonly send: (chunk: string) => void
     readonly close: () => void
   }>()
 
-  open(): Response {
+  /** `wants` decides, event by event, what this page may hear about. */
+  open(wants: (event: LiveEvent) => boolean = () => true): Response {
     // The oldest page gives up its slot. The browser reconnects by itself if it is still open.
-    if (this.clients.size >= MAX_CLIENTS) this.clients.values().next().value?.close()
+    if (this.clients.size >= this.maxClients) this.clients.values().next().value?.close()
 
     const encoder = new TextEncoder()
     let cleanUp = () => {}
@@ -25,6 +29,7 @@ export class LiveUpdates {
       {
         start: (controller) => {
           const client = {
+            wants,
             send: (chunk: string) => {
               // A page that stopped reading is dropped instead of filling memory.
               if ((controller.desiredSize ?? 0) <= 0) return client.close()
@@ -59,6 +64,6 @@ export class LiveUpdates {
   }
 
   publish(event: LiveEvent): void {
-    for (const client of this.clients) client.send(`event: changed\ndata: ${JSON.stringify(event)}\n\n`)
+    for (const client of this.clients) if (client.wants(event)) client.send(`event: changed\ndata: ${JSON.stringify(event)}\n\n`)
   }
 }

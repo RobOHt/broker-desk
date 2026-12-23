@@ -1,13 +1,12 @@
 import * as stylex from '@stylexjs/stylex'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { SAM } from '../../domain/chats'
 import type { BrokerId, ThreadId, ThreadView, WorkspaceView } from '../../domain/model'
 import { SCENARIOS, type Driver, type Outcome } from '../../domain/scenarios'
 import { call, type Reply } from '../../lib/api'
-import { useLiveUpdates } from '../../lib/live'
 import { colors, media } from '../../styles/tokens.stylex'
 import { Shell } from '../Shell'
-import { BackLink, Button, Card, ErrorBar, type PageError } from '../ui'
+import { BackLink, Button, Card, ErrorBar } from '../ui'
 import { ApprovalCard } from './ApprovalCard'
 import { ChatList } from './ChatList'
 import { Composer } from './Composer'
@@ -15,6 +14,7 @@ import { Conversation } from './Conversation'
 import { ExampleList } from './ExampleList'
 import { ExamplePlayer } from './ExamplePlayer'
 import { SidePanel } from './SidePanel'
+import { useChats } from './useChats'
 
 const s = stylex.create({
   grid: {
@@ -35,6 +35,8 @@ const s = stylex.create({
 
 type ThreadProcedure = 'getThread' | 'startScenario' | 'customerMessage' | 'takeOver' | 'handBack' | 'brokerReply' | 'resolveApproval'
 
+const getThread = (threadId: ThreadId) => call('getThread', { threadId })
+
 const toOutcome = (reply: Reply<ThreadProcedure>): Outcome => (reply.ok ? { ok: true, view: reply.data } : reply)
 
 /** The open chat is in the address, so the back button and a reload do what people expect. */
@@ -44,57 +46,9 @@ export function InboxPage(props: {
   onChat: (id: string | undefined, options?: { replace: boolean }) => void
 }) {
   const { workspace, chatId, onChat } = props
-  const [threads, setThreads] = useState(workspace.threads)
-  const [opened, setView] = useState<ThreadView | null>(null)
-  const view = chatId === undefined ? null : opened
+  const { threads, view, error, clearError, connection, show, finish } = useChats({ threads: workspace.threads, chatId, onChat, getThread, live: '/api/events' })
   const [acting, setActing] = useState<BrokerId>(SAM)
-  const [error, setError] = useState<PageError | null>(null)
-  const current = useRef<ThreadView | null>(null)
   const chat = useRef<HTMLDivElement>(null)
-
-  /** Every reply already contains the updated chat, so nothing is loaded twice. */
-  const show = useCallback((next: ThreadView, open = false) => {
-    if (open || (current.current?.thread.id === next.thread.id && next.thread.version >= current.current.thread.version)) {
-      current.current = next
-      setView(next)
-    }
-    const { id, customerName, scenarioId, state, version, updatedAt, policy } = next.thread
-    const summary = { id, customerName, scenarioId, state, version, updatedAt, covers: policy.covers }
-    setThreads((list) => (list.some((t) => t.id === id) ? list.map((t) => (t.id === id ? summary : t)) : [summary, ...list]))
-  }, [])
-
-  const connection = useLiveUpdates(({ threadId, version }) => {
-    const now = current.current
-    if (threadId === null || (now?.thread.id === threadId && version !== null && version <= now.thread.version)) return
-    void call('getThread', { threadId: threadId as ThreadId }).then((reply) => reply.ok && show(reply.data))
-  })
-
-  const finish = async (reply: Promise<Reply<ThreadProcedure>>, open = false): Promise<boolean> => {
-    const result = await reply
-    setError(result.ok ? null : { message: result.message, at: chatId })
-    if (result.ok) {
-      show(result.data, open)
-      if (open) onChat(result.data.thread.id, { replace: chatId !== undefined })
-    }
-    return result.ok
-  }
-
-  useEffect(() => {
-    if (chatId === current.current?.thread.id) return
-    current.current = null
-    setView(null)
-    if (chatId === undefined) return
-    let stale = false
-    void call('getThread', { threadId: chatId as ThreadId }).then((reply) => {
-      if (stale) return
-      if (reply.ok) return show(reply.data, true)
-      setError({ message: reply.message, at: undefined })
-      onChat(undefined, { replace: true })
-    })
-    return () => {
-      stale = true
-    }
-  }, [chatId, onChat, show])
 
   /** On a small screen the message box is below the chat. After sending, go back up to it. */
   const say = async (reply: Promise<Reply<ThreadProcedure>>): Promise<boolean> => {
@@ -179,7 +133,7 @@ export function InboxPage(props: {
                 <ExamplePlayer key={view.thread.id} scenario={scenario} view={view} driver={driver} onRestart={() => start(scenario.id)} />
               )}
                 <div ref={chat} {...stylex.props(s.column, s.chat)}>
-                  <Conversation view={view} {...owner} />
+                  <Conversation view={view} brokers={workspace.brokers} owner={owner} />
                 </div>
               </div>
               {pending !== undefined && (
@@ -207,7 +161,7 @@ export function InboxPage(props: {
         </div>
         {owner !== false && <SidePanel view={view} onActing={setActing} {...owner} />}
       </div>
-      <ErrorBar error={error} at={chatId} onClose={() => setError(null)} />
+      <ErrorBar error={error} at={chatId} onClose={clearError} />
     </Shell>
   )
 }

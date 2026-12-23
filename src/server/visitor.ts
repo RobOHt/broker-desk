@@ -42,7 +42,7 @@ export function visitorCookie(url: URL): string {
 
 /** Checks that need no database. Null means the request may continue. */
 export function checkRequest(request: Request, url: URL): { status: number; tag: string; message: string } | null {
-  if (url.pathname.startsWith('/api/rpc/')) {
+  if (/^\/api\/(?:office\/)?rpc\//.test(url.pathname)) {
     if (request.method !== 'POST') return { status: 405, tag: 'MethodNotAllowed', message: 'Use POST.' }
     if (!(request.headers.get('content-type') ?? '').startsWith('application/json')) {
       return { status: 415, tag: 'WrongType', message: 'Send JSON.' }

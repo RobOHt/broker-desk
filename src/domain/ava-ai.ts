@@ -39,7 +39,7 @@ const INSTRUCTIONS = `You are Ava, the AI assistant at a Canadian insurance brok
 Pick one action for the customer's last message:
 - "coverage_question": they ask whether something is or would be covered, what coverage or limit to get, whether to add or drop coverage, or whether someone is insured to drive. Only a licensed broker may answer. Use this whenever you are unsure.
 - "wants_person": they ask for a human, a broker, or a call.
-- "start_change": they want one of the changes listed under "change". Set "change" to it.
+- "start_change": they want one of the changes listed under "change", or tell you news that needs one, such as a car they bought, traded or sold, or a move. Set "change" to it. This is not a coverage question unless they also ask about coverage.
 - "add_driver": they want to add a person as a driver.
 - "send_documents": they want a copy of their policy, pink card or proof of insurance.
 - "reply": anything else, such as greetings, thanks, small talk, a story, an accident report, a complaint, or a message that is too vague to act on.
@@ -78,19 +78,19 @@ const requestLine = (request: RequestState): string => {
 /** Codes are hidden from the AI, so it cannot repeat one. */
 const hideCodes = (text: string) => text.replace(/\bYES\s+\d{4}\b/gi, 'YES ****')
 
-export function buildPrompt(thread: Pick<Thread, 'customerName' | 'policy' | 'request'>, messages: ReadonlyArray<Pick<Message, 'sender' | 'senderName' | 'body'>>): AiPrompt {
+export function buildPrompt(thread: Pick<Thread, 'customerName' | 'policy' | 'request'>, messages: ReadonlyArray<Pick<Message, 'sender' | 'body'>>): AiPrompt {
   const turns = messages.filter((m) => m.sender !== 'system').slice(-HISTORY)
   const merged: Array<{ role: 'user' | 'assistant'; content: string }> = []
   for (const m of turns) {
     const role = m.sender === 'customer' ? 'user' : 'assistant'
-    const content = m.sender === 'broker' ? `[${m.senderName}, human broker] ${hideCodes(m.body)}` : hideCodes(m.body)
+    const content = m.sender === 'broker' ? `[Human broker] ${hideCodes(m.body)}` : hideCodes(m.body)
     const last = merged.at(-1)
     if (last?.role === role) last.content += `\n${content}`
     else merged.push({ role, content })
   }
   if (merged[0]?.role === 'assistant') merged.unshift({ role: 'user', content: '[The chat was opened.]' })
   return {
-    system: `${INSTRUCTIONS}\n\nCustomer: ${thread.customerName}. Policy: ${thread.policy.covers}, with ${thread.policy.carrier}. ${requestLine(thread.request)}`,
+    system: `${INSTRUCTIONS}\n\nCustomer's first name: ${thread.customerName.split(' ')[0]}. Policy: ${thread.policy.covers}, with ${thread.policy.carrier}. ${requestLine(thread.request)}`,
     messages: merged,
   }
 }

@@ -8,6 +8,7 @@ import {
   CallId,
   CallSummary,
   Channel,
+  DeskView,
   FlagId,
   ThreadId,
   ThreadView,
@@ -89,6 +90,21 @@ export type Input<P extends Procedure> = Contract[P]['input']['Type']
 export type Output<P extends Procedure> = Contract[P]['output']['Type']
 
 export const isProcedure = (name: string): name is Procedure => Object.hasOwn(contract, name)
+
+/** What signed-in people can call. Same commands, plus who is asking comes from the session. */
+export const officeContract = {
+  getDesk: { mutates: false, input: Schema.Struct({}), output: DeskView },
+  startChat: { mutates: true, input: Schema.Struct({}), output: ThreadView },
+  getThread: contract.getThread,
+  customerMessage: contract.customerMessage,
+  takeOver: contract.takeOver,
+  handBack: contract.handBack,
+  brokerReply: contract.brokerReply,
+  resolveApproval: contract.resolveApproval,
+} as const
+export type OfficeProcedure = keyof typeof officeContract
+export type OfficeInput<P extends OfficeProcedure> = (typeof officeContract)[P]['input']['Type']
+export type OfficeOutput<P extends OfficeProcedure> = (typeof officeContract)[P]['output']['Type']
 
 export const ErrorBody = Schema.Struct({
   ok: Schema.Literal(false),

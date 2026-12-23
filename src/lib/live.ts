@@ -7,18 +7,24 @@ export interface Change {
 }
 
 /** Listens for changes made elsewhere, such as Ava finishing a reply. */
-export function useLiveUpdates(onChange: (change: Change) => void): Connection {
+export function useLiveUpdates(onChange: (change: Change) => void, url = '/api/events', onReconnect?: () => void): Connection {
   const [connection, setConnection] = useState<Connection>('connecting')
-  const latest = useRef(onChange)
+  const latest = useRef({ onChange, onReconnect })
   useEffect(() => {
-    latest.current = onChange
+    latest.current = { onChange, onReconnect }
   })
   useEffect(() => {
-    const source = new EventSource('/api/events')
-    source.addEventListener('ready', () => setConnection('live'))
-    source.addEventListener('changed', (event) => latest.current(JSON.parse(event.data as string) as Change))
+    const source = new EventSource(url)
+    let before = false
+    source.addEventListener('ready', () => {
+      setConnection('live')
+      // Something may have changed while the connection was down.
+      if (before) latest.current.onReconnect?.()
+      before = true
+    })
+    source.addEventListener('changed', (event) => latest.current.onChange(JSON.parse(event.data as string) as Change))
     source.addEventListener('error', () => setConnection('offline'))
     return () => source.close()
-  }, [])
+  }, [url])
   return connection
 }

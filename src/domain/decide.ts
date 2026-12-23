@@ -219,7 +219,9 @@ function choose(lines: ReadonlyArray<string>, ctx: DecideContext): string {
   return from[Math.min(from.length - 1, Math.floor(ctx.pick * from.length))] ?? ''
 }
 
-const isPrivateChannel = (channel: Channel) => channel === 'imessage'
+const isPrivateChannel = (channel: Channel) => channel === 'imessage' || channel === 'web'
+/** Where to send a private number. The signed-in web chat is private already. */
+const privately = (channel: Channel) => (channel === 'web' ? 'here. I hide it before it’s saved' : 'on iMessage, so it stays private')
 const firstName = (name: string) => name.split(' ')[0] ?? name
 
 function citationsFor(text: string): ReadonlyArray<string> {
@@ -307,7 +309,7 @@ function decideForAva(
   }
 
   const code = YES_CODE.exec(text)?.[1]
-  if (code !== undefined) return decideCode(request, code, ctx, reply)
+  if (code !== undefined) return decideCode(request, code, inbound.channel, ctx, reply)
 
   if (request._tag === 'AwaitingCode') {
     if (NEVER_MIND.test(text)) {
@@ -324,7 +326,7 @@ function decideForAva(
   const change = CHANGES.find((c) => c.match.test(text))
   if (change !== undefined) return askForCode(change.summary, 'REQUEST_STARTED', choose(change.openings, ctx), ctx, null)
 
-  if (ADD_DRIVER.test(text)) return addDriver
+  if (ADD_DRIVER.test(text)) return addDriver(inbound.channel)
   if (DOCUMENTS.test(text)) return sendDocuments(thread)
 
   const fill = (line: string) => line.replaceAll('{name}', firstName(thread.customerName)).replaceAll('{covers}', thread.policy.covers)
@@ -350,13 +352,13 @@ const askedAboutCoverage = (thread: ChatFacts, text: string): Decision => ({
   citationIds: citationsFor(text),
 })
 
-const addDriver: Decision = {
+const addDriver = (channel: Channel): Decision => ({
   _tag: 'AvaReplies',
   event: 'REQUEST_STARTED',
-  body: 'Sure. Please send me the new driver’s licence number on iMessage, so it stays private.',
+  body: `Sure. Please send me the new driver’s licence number ${privately(channel)}.`,
   request: { _tag: 'NeedsLicence', summary: 'Add a driver' },
   note: null,
-}
+})
 
 const sendDocuments = (thread: ChatFacts): Decision => ({
   _tag: 'AvaReplies',
@@ -381,7 +383,7 @@ export const aiMayHelp = (decision: Decision): boolean =>
 /** Turns the AI's menu pick into the same decisions the rules make. Its words are used only for small talk and openings. */
 export function decideFromAi(
   thread: ChatFacts,
-  text: string,
+  { text, channel }: Pick<Inbound, 'text' | 'channel'>,
   choice: { readonly action: string; readonly change: ChangeSummary | null; readonly reply: string },
   ctx: DecideContext,
 ): Decision | null {
@@ -391,7 +393,7 @@ export function decideFromAi(
     case 'coverage_question':
       return askedAboutCoverage(thread, text)
     case 'add_driver':
-      return addDriver
+      return addDriver(channel)
     case 'send_documents':
       return sendDocuments(thread)
     case 'start_change':
@@ -428,12 +430,13 @@ function askForCode(
 function decideCode(
   request: RequestState,
   code: string,
+  channel: Channel,
   ctx: DecideContext,
   reply: (event: string, body: string, next?: RequestState, note?: string | null) => Decision,
 ): Decision {
   return RequestState.match(request, {
     NoRequest: () => reply('CODE_NOT_EXPECTED', 'I don’t have a request waiting for a code. What can I help with?'),
-    NeedsLicence: () => reply('CODE_NOT_EXPECTED', 'I still need the driver’s licence number first. Please send it on iMessage.'),
+    NeedsLicence: () => reply('CODE_NOT_EXPECTED', `I still need the driver’s licence number first. Please send it ${channel === 'web' ? 'here' : 'on iMessage'}.`),
     Filed: (filed) =>
       reply('ALREADY_FILED', `Your request is already in. The number is ${filed.ticketId}. You don’t need to do anything else.`),
     AwaitingCode: (waiting): Decision => {

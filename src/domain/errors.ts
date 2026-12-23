@@ -40,7 +40,17 @@ export class InvalidInput extends Schema.TaggedError<InvalidInput>()('InvalidInp
   message: Schema.String,
 }) {}
 
+export class SignedOut extends Schema.TaggedError<SignedOut>()('SignedOut', {
+  message: Schema.String,
+}) {}
+
+export class NotAllowed extends Schema.TaggedError<NotAllowed>()('NotAllowed', {
+  message: Schema.String,
+}) {}
+
 export type DeskError =
+  | SignedOut
+  | NotAllowed
   | VersionConflict
   | CustomerOptedOut
   | NotYourChat
@@ -53,6 +63,8 @@ export type DeskError =
 
 /* The Record type makes a missing or extra status a compile error. */
 export const HTTP_STATUS: Record<DeskError['_tag'], number> = {
+  SignedOut: 401,
+  NotAllowed: 403,
   VersionConflict: 409,
   CustomerOptedOut: 403,
   NotYourChat: 403,

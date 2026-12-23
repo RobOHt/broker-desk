@@ -19,18 +19,30 @@ const s = stylex.create({
   active: { backgroundColor: colors.subtle },
   top: { display: 'flex', justifyContent: 'space-between', gap: 8, fontWeight: 600 },
   sub: { fontSize: 14, color: colors.muted },
+  oneLine: { display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  empty: { margin: 0, color: colors.muted },
 })
 
+const PRIORITY = { NeedsBroker: 0, AvaHandling: 1, BrokerHandling: 1, OptedOut: 2 } as const
+
 export function ChatList(props: {
+  title?: string
+  /** Shows what was said last, with chats that wait for a broker on top. */
+  live?: boolean
+  empty?: string
   threads: ReadonlyArray<ThreadSummary>
   brokers: ReadonlyArray<Broker>
   activeId: ThreadId | null
   onOpen: (id: ThreadId) => void
 }) {
+  const threads = props.live
+    ? props.threads.toSorted((a, b) => PRIORITY[a.state._tag] - PRIORITY[b.state._tag] || b.updatedAt.localeCompare(a.updatedAt))
+    : props.threads
   return (
-    <Card title="Open chats">
+    <Card title={props.title ?? 'Open chats'}>
+      {threads.length === 0 && props.empty !== undefined && <p {...stylex.props(s.empty)}>{props.empty}</p>}
       <ul {...stylex.props(s.list)}>
-        {props.threads.map((t) => {
+        {threads.map((t) => {
           const who = whoIsInCharge(t.state, props.brokers)
           return (
             <li key={t.id}>
@@ -44,7 +56,7 @@ export function ChatList(props: {
                   {t.customerName}
                   <Badge tone={who.tone}>{t.state._tag === 'NeedsBroker' ? 'Waiting' : who.name.split(' ')[0]}</Badge>
                 </span>
-                <span {...stylex.props(s.sub)}>{SCENARIOS.find((x) => x.id === t.scenarioId)?.title ?? t.covers}</span>
+                <span {...stylex.props(s.sub, props.live && s.oneLine)}>{props.live ? (t.lastMessage ?? '') : (SCENARIOS.find((x) => x.id === t.scenarioId)?.title ?? t.covers)}</span>
               </button>
             </li>
           )

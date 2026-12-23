@@ -14,6 +14,8 @@ const s = stylex.create({
 const TYPED: ReadonlyArray<Channel> = ['imessage', 'sms', 'email']
 
 export function Composer(props: {
+  /** The signed-in desk: you are one or the other, and there is one channel. */
+  as?: 'customer' | 'broker'
   view: ThreadView
   brokers: ReadonlyArray<Broker>
   acting: BrokerId
@@ -21,7 +23,8 @@ export function Composer(props: {
   onBroker: (body: string) => Promise<boolean>
 }) {
   const { thread } = props.view
-  const [from, setFrom] = useState<'customer' | 'broker'>('customer')
+  const [picked, setFrom] = useState<'customer' | 'broker'>('customer')
+  const from = props.as ?? picked
   const [channel, setChannel] = useState<Channel>(thread.channel)
   const [body, setBody] = useState('')
   const [sending, setSending] = useState(false)
@@ -55,13 +58,15 @@ export function Composer(props: {
     thread.scenarioId !== null || from !== 'customer'
       ? []
       : codeSent
-        ? [`YES ${code}`, 'YES 0000', 'yes', 'Never mind']
+        ? props.as === undefined
+          ? [`YES ${code}`, 'YES 0000', 'yes', 'Never mind']
+          : [`YES ${code}`, 'Never mind']
         : ['I moved to a new place', 'I bought a new car', 'Change my payment date', 'Take my ex off my policy']
 
   return (
-    <Card title="Try your own message">
+    <Card title={props.as === undefined ? 'Try your own message' : props.as === 'broker' ? 'Reply as the broker' : 'Your message'}>
       <form onSubmit={send} {...stylex.props(s.form)}>
-        <div {...stylex.props(s.row)}>
+        {props.as === undefined && <div {...stylex.props(s.row)}>
           <Select label="Write as" value={from} onChange={(e) => setFrom(e.target.value === 'broker' ? 'broker' : 'customer')}>
             <option value="customer">{thread.customerName.split(' ')[0]} (customer)</option>
             <option value="broker">{broker?.name.split(' ')[0] ?? 'Broker'} (broker)</option>
@@ -73,14 +78,14 @@ export function Composer(props: {
               ))}
             </Select>
           )}
-        </div>
+        </div>}
         <TextArea label="Message" rows={2} maxLength={1000} value={body} enterKeyHint="send" onKeyDown={onKeyDown} onChange={(e) => setBody(e.target.value)} />
         {!allowed && <p {...stylex.props(s.hint)}>Take over the chat first.</p>}
         <div>
           <Button type="submit" disabled={!allowed || sending || body.trim() === ''}>Send</Button>
         </div>
         {thread.scenarioId === null && from === 'customer' && (
-          <p {...stylex.props(s.hint)}>Ava is a real AI here. Please don’t type private details.</p>
+          <p {...stylex.props(s.hint)}>{props.as === undefined ? 'Ava is a real AI here. Please don’t type private details.' : 'This is a demo. Anyone can sign in as a broker and read this chat, so please don’t type anything private.'}</p>
         )}
         {tries.length > 0 && (
           <div {...stylex.props(s.tries)}>

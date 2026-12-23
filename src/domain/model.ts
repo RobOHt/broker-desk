@@ -45,7 +45,7 @@ export const RequestState = Schema.TaggedUnion({
 })
 export type RequestState = typeof RequestState.Type
 
-export const Channel = Schema.Literals(['imessage', 'sms', 'email', 'phone'])
+export const Channel = Schema.Literals(['web', 'imessage', 'sms', 'email', 'phone'])
 export type Channel = typeof Channel.Type
 
 export const Broker = Schema.Struct({
@@ -295,6 +295,7 @@ export const ThreadSummary = Schema.Struct({
   state: ThreadState,
   version: Schema.Int,
   updatedAt: Schema.String,
+  lastMessage: Schema.NullOr(Schema.String),
 })
 export type ThreadSummary = typeof ThreadSummary.Type
 
@@ -313,3 +314,11 @@ export const WorkspaceView = Schema.Struct({
   citations: Schema.Array(Citation),
 })
 export type WorkspaceView = typeof WorkspaceView.Type
+
+/* The signed-in side: real people instead of examples. */
+export const Role = Schema.Literals(['customer', 'broker'])
+export type Role = typeof Role.Type
+export const Person = Schema.Struct({ id: Schema.String, name: Schema.String, role: Role })
+export type Person = typeof Person.Type
+export const DeskView = Schema.Struct({ me: Person, ...WorkspaceView.fields })
+export type DeskView = typeof DeskView.Type
