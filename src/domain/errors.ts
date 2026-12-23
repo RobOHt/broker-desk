@@ -1,126 +1,65 @@
-import { Data } from 'effect'
+import { Schema } from 'effect'
 
-export class HandoffVersionConflict extends Data.TaggedError('HandoffVersionConflict')<{
-  readonly threadId: string
-  readonly expectedVersion: number
-  readonly actualVersion: number
-  readonly attemptedActor: string
-  readonly currentOwner: string
-  readonly message: string
-}> {
-  readonly httpStatus = 409 as const
-}
+/* Expected refusals. Anything else is a defect and becomes a plain 500. */
 
-export class RiboBoundaryBlocked extends Data.TaggedError('RiboBoundaryBlocked')<{
-  readonly threadId: string
-  readonly ruleCode: string
-  readonly matchedTriggers: ReadonlyArray<string>
-  readonly message: string
-}> {
-  readonly httpStatus = 403 as const
-}
+export class VersionConflict extends Schema.TaggedError<VersionConflict>()('VersionConflict', {
+  expected: Schema.Int,
+  actual: Schema.Int,
+  message: Schema.String,
+}) {}
 
-export class CaslOptOutBlocked extends Data.TaggedError('CaslOptOutBlocked')<{
-  readonly threadId: string
-  readonly channel: string
-  readonly optedOutAt: string
-  readonly message: string
-}> {
-  readonly httpStatus = 403 as const
-}
+export class CustomerOptedOut extends Schema.TaggedError<CustomerOptedOut>()('CustomerOptedOut', {
+  message: Schema.String,
+}) {}
 
-export class PiiOverSmsBlocked extends Data.TaggedError('PiiOverSmsBlocked')<{
-  readonly threadId: string
-  readonly piiType: string
-  readonly maskedPreview: string
-  readonly message: string
-}> {
-  readonly httpStatus = 422 as const
-}
+export class NotYourChat extends Schema.TaggedError<NotYourChat>()('NotYourChat', {
+  message: Schema.String,
+}) {}
 
-export class ConfirmationCodeMismatch extends Data.TaggedError('ConfirmationCodeMismatch')<{
-  readonly threadId: string
-  readonly expectedHint: string
-  readonly receivedText: string
-  readonly message: string
-}> {
-  readonly httpStatus = 422 as const
-}
+export class AlreadyResolved extends Schema.TaggedError<AlreadyResolved>()('AlreadyResolved', {
+  message: Schema.String,
+}) {}
 
-export class OverrideReasonRequired extends Data.TaggedError('OverrideReasonRequired')<{
-  readonly flagId: string
-  readonly message: string
-}> {
-  readonly httpStatus = 400 as const
-}
+export class UnknownBroker extends Schema.TaggedError<UnknownBroker>()('UnknownBroker', {
+  message: Schema.String,
+}) {}
 
-export class NotFoundError extends Data.TaggedError('NotFoundError')<{
-  readonly entity: 'thread' | 'flag' | 'audit' | 'pending_action'
-  readonly id: string
-  readonly message: string
-}> {
-  readonly httpStatus = 404 as const
-}
+export class NotFound extends Schema.TaggedError<NotFound>()('NotFound', {
+  message: Schema.String,
+}) {}
 
-export class ValidationError extends Data.TaggedError('ValidationError')<{
-  readonly procedure: string
-  readonly message: string
-}> {
-  readonly httpStatus = 400 as const
-}
+export class ReasonRequired extends Schema.TaggedError<ReasonRequired>()('ReasonRequired', {
+  message: Schema.String,
+}) {}
 
-export class SqlPersistenceError extends Data.TaggedError('SqlPersistenceError')<{
-  readonly operation: string
-  readonly cause: unknown
-  readonly message: string
-}> {
-  readonly httpStatus = 500 as const
-}
+export class LimitReached extends Schema.TaggedError<LimitReached>()('LimitReached', {
+  message: Schema.String,
+}) {}
 
-export type BrokerDeskError =
-  | HandoffVersionConflict
-  | RiboBoundaryBlocked
-  | CaslOptOutBlocked
-  | PiiOverSmsBlocked
-  | ConfirmationCodeMismatch
-  | OverrideReasonRequired
-  | NotFoundError
-  | ValidationError
-  | SqlPersistenceError
+export class InvalidInput extends Schema.TaggedError<InvalidInput>()('InvalidInput', {
+  message: Schema.String,
+}) {}
 
-export function serializeDomainError(err: BrokerDeskError): {
-  status: number
-  body: {
-    ok: false
-    error: {
-      tag: BrokerDeskError['_tag']
-      httpStatus: number
-      message: string
-      details: Record<string, unknown>
-    }
-  }
-} {
-  const { _tag, httpStatus, message, ...rest } = err as unknown as Record<string, unknown> & {
-    _tag: BrokerDeskError['_tag']
-    httpStatus: number
-    message: string
-  }
-  const details: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(rest)) {
-    if (k !== 'name' && k !== 'stack' && k !== 'cause') {
-      details[k] = v
-    }
-  }
-  return {
-    status: httpStatus,
-    body: {
-      ok: false,
-      error: {
-        tag: _tag,
-        httpStatus,
-        message,
-        details,
-      },
-    },
-  }
+export type DeskError =
+  | VersionConflict
+  | CustomerOptedOut
+  | NotYourChat
+  | AlreadyResolved
+  | UnknownBroker
+  | NotFound
+  | ReasonRequired
+  | LimitReached
+  | InvalidInput
+
+/* The Record type makes a missing or extra status a compile error. */
+export const HTTP_STATUS: Record<DeskError['_tag'], number> = {
+  VersionConflict: 409,
+  CustomerOptedOut: 403,
+  NotYourChat: 403,
+  AlreadyResolved: 409,
+  UnknownBroker: 403,
+  NotFound: 404,
+  ReasonRequired: 400,
+  LimitReached: 429,
+  InvalidInput: 400,
 }

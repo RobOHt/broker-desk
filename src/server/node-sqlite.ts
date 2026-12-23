@@ -1,50 +1,33 @@
-import { DatabaseSync } from 'node:sqlite'
-import type { SqlExecutor, SqlRow, SqlValue } from '../domain/sql-adapter'
+import { DatabaseSync, type StatementSync } from 'node:sqlite'
+import type { SqlExecutor } from '../domain/sql'
 
-/**
- * Node 22 built-in SQLite adapter implementing the exact same SqlExecutor interface
- * as Cloudflare Durable Object `ctx.storage.sql` — used in Vitest and Docker local mode.
- */
-export function createNodeSqliteAdapter(filename = ':memory:'): {
-  executor: SqlExecutor
-  close: () => void
-} {
-  const db = new DatabaseSync(filename)
-
-  const executor: SqlExecutor = {
-    runtimeName:
-      filename === ':memory:'
-        ? 'Node 22 SQLite (in-memory)'
-        : `Node 22 SQLite (${filename})`,
-    exec(query: string, ...params: ReadonlyArray<SqlValue>): ReadonlyArray<SqlRow> {
-      const stmt = db.prepare(query)
-      const upper = query.trimStart().toUpperCase()
-      if (upper.startsWith('SELECT') || upper.startsWith('PRAGMA') || upper.startsWith('WITH')) {
-        return stmt.all(...params) as ReadonlyArray<SqlRow>
-      }
-      stmt.run(...params)
-      return []
-    },
-    execChanges(query: string, ...params: ReadonlyArray<SqlValue>): number {
-      const stmt = db.prepare(query)
-      const info = stmt.run(...params)
-      return Number(info.changes)
-    },
-    transaction<T>(fn: () => T): T {
-      db.exec('BEGIN IMMEDIATE')
-      try {
-        const result = fn()
-        db.exec('COMMIT')
-        return result
-      } catch (err) {
-        db.exec('ROLLBACK')
-        throw err
-      }
-    },
+/** The same SqlExecutor on Node's built-in SQLite, used by the tests. */
+export function createNodeSql(filename = ':memory:'): { readonly db: SqlExecutor; readonly close: () => void } {
+  const database = new DatabaseSync(filename)
+  database.exec('PRAGMA foreign_keys = ON')
+  const statements = new Map<string, StatementSync>()
+  const prepare = (query: string) => {
+    const cached = statements.get(query)
+    if (cached !== undefined) return cached
+    const statement = database.prepare(query)
+    statements.set(query, statement)
+    return statement
   }
-
   return {
-    executor,
-    close: () => db.close(),
+    close: () => database.close(),
+    db: {
+      exec: (query, ...params) => prepare(query).all(...params),
+      transaction: (body) => {
+        database.exec('BEGIN IMMEDIATE')
+        try {
+          const result = body()
+          database.exec('COMMIT')
+          return result
+        } catch (error) {
+          database.exec('ROLLBACK')
+          throw error
+        }
+      },
+    },
   }
 }

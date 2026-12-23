@@ -1,0 +1,63 @@
+import * as stylex from '@stylexjs/stylex'
+import { useState, type FormEvent } from 'react'
+import type { Broker, BrokerId, Channel, ThreadView } from '../../domain/model'
+import { Button, Card, Select, TextArea } from '../ui'
+import { CHANNELS } from './labels'
+
+const s = stylex.create({
+  form: { display: 'flex', flexDirection: 'column', gap: 10 },
+  row: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 10 },
+  hint: { margin: 0, fontSize: 14 },
+})
+
+const TYPED: ReadonlyArray<Channel> = ['imessage', 'sms', 'email']
+
+export function Composer(props: {
+  view: ThreadView
+  brokers: ReadonlyArray<Broker>
+  acting: BrokerId
+  onCustomer: (channel: Channel, body: string) => Promise<boolean>
+  onBroker: (body: string) => Promise<boolean>
+}) {
+  const { thread } = props.view
+  const [from, setFrom] = useState<'customer' | 'broker'>('customer')
+  const [channel, setChannel] = useState<Channel>(thread.channel)
+  const [body, setBody] = useState('')
+  const [sending, setSending] = useState(false)
+  const broker = props.brokers.find((b) => b.id === props.acting)
+  const inCharge = thread.state._tag === 'BrokerHandling' && thread.state.brokerId === props.acting
+  const allowed = from === 'customer' || inCharge
+
+  const send = async (event: FormEvent) => {
+    event.preventDefault()
+    setSending(true)
+    const ok = await (from === 'customer' ? props.onCustomer(channel, body) : props.onBroker(body))
+    setSending(false)
+    if (ok) setBody('')
+  }
+
+  return (
+    <Card title="Try your own message">
+      <form onSubmit={(e) => void send(e)} {...stylex.props(s.form)}>
+        <div {...stylex.props(s.row)}>
+          <Select label="Write as" value={from} onChange={(e) => setFrom(e.target.value === 'broker' ? 'broker' : 'customer')}>
+            <option value="customer">{thread.customerName} (customer)</option>
+            <option value="broker">{broker?.name ?? 'Broker'} (broker)</option>
+          </Select>
+          {from === 'customer' && (
+            <Select label="Send by" value={channel} onChange={(e) => setChannel(TYPED.find((c) => c === e.target.value) ?? 'imessage')}>
+              {TYPED.map((c) => (
+                <option key={c} value={c}>{CHANNELS[c]}</option>
+              ))}
+            </Select>
+          )}
+        </div>
+        <TextArea label="Message" rows={2} maxLength={1000} value={body} onChange={(e) => setBody(e.target.value)} />
+        {!allowed && <p {...stylex.props(s.hint)}>Take over the chat first.</p>}
+        <div>
+          <Button type="submit" disabled={!allowed || sending || body.trim() === ''}>Send</Button>
+        </div>
+      </form>
+    </Card>
+  )
+}

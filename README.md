@@ -1,89 +1,103 @@
 # BrokerDesk
 
-**Live Demo:** https://broker-desk.robinzhongsh2.workers.dev  
-**Stack:** TanStack Start · React 19 · TypeScript · StyleX (`@stylexjs/stylex`) · Effect-TS Typed RPC · Cloudflare Workers + SQLite Durable Objects (`ctx.storage.sql`) · Node 22 `node:sqlite` · Docker · Vitest
+A demo of one problem: **an AI and a human broker share the same customer chat. When the broker steps in, the AI has to stop, even halfway through a reply.**
 
-BrokerDesk is a full-stack Canadian insurance brokerage workspace unifying **Ava-style omnichannel servicing (Voice, iMessage, SMS, Email)**, **Peter-style 6-lens pre-bind compliance QA**, and **Edward inline policy/regulatory citations** on top of a single strongly-consistent SQLite Durable Object state machine and Effect-TS typed RPC layer.
+Live: https://broker-desk.robinzhongsh2.workers.dev (no login)
 
-![Ava Live Omnichannel Inbox](docs/uat/01-ava-inbox-live.png)
+![Sam takes over while Ava is typing](docs/screenshots/takeover.png)
 
-## Why This Exists
+## What is real and what is not
 
-Canadian P&C brokerages running AI servicing agents face three interconnected full-stack engineering problems:
+- **Real:** the rules about who may send, the timed replies, the database, the live updates, the history.
+- **Scripted:** Ava's lines. There is no AI model in this repo. The demo is about what stops her, so what she says is fixed.
+- **Fixed rules:** Peter, the call checker, uses 13 text rules. No AI model there either.
+- **Made up:** every person, policy and licence number. Nothing connects to a real carrier, phone line or broker system.
 
-1. **Takeover Concurrency & Double-Send Races (General Magic Terms §5.3 & RIBA s. 2(2)(f)):** When a licensed broker clicks **Take Over** while an autonomous agent still has an in-flight reply generating, naive webhook/REST handlers allow both messages to send over SMS/iMessage. BrokerDesk enforces atomic ownership transitions via SQL optimistic concurrency locking (`UPDATE threads SET owner = 'broker', version = version + 1 WHERE id = ? AND version = ?`), deterministically fencing stale in-flight agent commits with a typed Effect `409 HandoffVersionConflict` error (`0` duplicate messages across 50 seeded concurrent race rounds).
-2. **Channel & Regulatory Hygiene (CASL, PIPEDA, RIBO Guidance 006):** Raw Ontario driver's licences and payment card numbers over unencrypted SMS are automatically masked in SQLite and rejected with `422 PiiOverSmsBlocked`, while encrypted iMessage routes masked PII cleanly into the live call alongside a 4-digit `YES <code>` confirmation lock and mandatory *"This is not a confirmation of coverage"* disclaimer. `STOP` / `UNSUBSCRIBE` enforces immediate atomic SQL opt-out (`403 CaslOptOutBlocked`) across all outbound channels.
-3. **Same-Day Pre-Bind E&O Diff & 6-Lens QA (Peter):** Scores every call and message thread across **six Canadian compliance lenses** (`L1 Core Underwriting Quality`, `L2 Code of Conduct`, `L3 Carrier Manual Compliance`, `L4 Brokerage Standard Process`, `L5 TAC & UDAP`, `L6 RIBO Guidance`), pairs `BROKER SAID` against `PETER WOULD HAVE SAID`, and diffs promises extracted from the transcript against the actual bound policy schedule (catching omitted Overland Water endorsements, unsigned verbal Coverage Rejection Forms, single-signature OPCF 28A confirmations, post-bind RIBO/TAC disclosures, and missing O. Reg. 991 s. 10 unlicensed-insurer consents) before the policy goes out.
+## Try it
 
-## What to Try on the Live URL
+Open the site, pick an example, press **Play all**. Each example sends real requests to the server, then shows what should be true at the end. You can also type your own messages. Dark mode follows your device setting.
 
-1. **SQL Optimistic Lock Race Lab (`/` — Owen Fraser):** Click **Simulate Race Condition** to fire a Broker Takeover racing against an in-flight Ava reply on the same SQL version. Watch SQLite commit `v3 -> v4` for the licensed broker and fence Ava with `409 HandoffVersionConflict` (`0` duplicate sends).
-2. **PII / CASL / RIBO Channel Guardrails (`/`):** Click **Licence over SMS (PII Block)** to trigger `422 PiiOverSmsBlocked` with log masking, **Text YES 4827** to file `CHG-20931`, or switch to **Priya Patel** to inspect the blocked Terms §5.3 RIBO draft side-by-side with her Economical policy schedule (`OW-01 Overland Water missing from bind`) and Edward citations.
-3. **Peter 6-Lens Pre-Bind Workbench (`/peter`):** Inspect brokerage-wide L1–L6 scores, drill into `01_home_overland_water_ON.txt` or `02_home_renewal_reshop_SK.txt`, test Principal Broker override validation (`400 OverrideReasonRequired` on empty rationale), resolve a pre-bind E&O flag to watch SQLite KPIs recalculate live, or click **Upload & Score Transcript** to score a new Canadian call in real time.
-4. **O. Reg. 991 Audit Ledger & Effect RPC Inspector (`/audit`):** Inspect the append-only SQLite `audit_events` table, live client RPC latency/error telemetry, export a full **RIBO Spot-Check Audit Bundle (JSON)**, or click **Reset Demo** to restore the seeded workspace.
-
-## Screenshots from Live Cloudflare Workers UAT
-
-| SQL Optimistic Lock Race Fenced (`409 HandoffVersionConflict`) | Terms §5.3 RIBO Handoff + Side-by-Side Policy File |
+| Example | What it shows |
 | --- | --- |
-| ![Race Condition Fenced](docs/uat/02-race-condition-fenced.png) | ![RIBO Handoff and Policy File](docs/uat/03-ribo-handoff-policy.png) |
+| Ava adds a driver | The normal path, start to finish |
+| Sam gives the chat back to Ava | Ava may talk again only after a hand back |
+| Sam takes over while Ava is typing | Her reply is blocked when it tries to send |
+| Owen sends his YES code after Sam takes over | The code goes to Sam. Ava does not act on it |
+| Two brokers grab the same chat | One wins, the other is told who has it |
+| Owen asks for a real person | Ava stops and waits for a broker |
+| Priya asks if a flood is covered | Ava may not answer. A licensed broker must |
+| Owen texts STOP | Nobody can message him, AI or human |
+| Owen texts STOP while Ava is typing | Her reply is blocked |
+| Owen texts a licence number by SMS | The number is hidden before it is saved |
+| Owen types the wrong code | Nothing is filed |
+| Owen uses an old code | Nothing is filed, and he gets a new code |
 
-| Peter 6-Lens Compliance Overview | Peter Drill-Down (`BROKER SAID` vs `PETER WOULD HAVE SAID` + Pre-Bind Diff) |
+The same 12 examples run as tests, from the same file: [`src/domain/scenarios.ts`](src/domain/scenarios.ts).
+
+## How it works
+
+A chat is always in exactly one state:
+
+```ts
+AvaHandling | NeedsBroker { reason } | BrokerHandling { brokerId } | OptedOut { at }
+```
+
+1. A customer message arrives. [`decide.ts`](src/domain/decide.ts) checks STOP first, then who is in charge, then everything else. If Ava is not in charge, nothing after that point can make her reply.
+2. If Ava may reply, a draft is saved with the chat's current version. It is not sent yet.
+3. 3.5 seconds later a Durable Object alarm picks the draft up. It sends only if Ava is **still** in charge and the version is unchanged. If not, the draft is marked blocked, with the reason.
+
+Each command is one SQLite transaction. A refused command changes nothing except the history, which records the refusal. Database triggers stop history rows from being edited or deleted.
+
+Each visitor gets a private copy of the demo through a random HttpOnly cookie. There is no reset. A copy is deleted after 24 idle hours.
+
+| File | Job |
 | --- | --- |
-| ![Peter Overview](docs/uat/04-peter-overview.png) | ![Peter Drill-Down](docs/uat/05-peter-drilldown-resolved.png) |
+| [`src/domain/decide.ts`](src/domain/decide.ts) | Every rule about who may do what. Pure functions |
+| [`src/domain/desk.ts`](src/domain/desk.ts) | The commands, one transaction each |
+| [`src/domain/peter/`](src/domain/peter) | Call checker: rules, scoring, sample calls |
+| [`src/server/durable-object.ts`](src/server/durable-object.ts) | Storage, alarm, live updates |
+| [`src/server.ts`](src/server.ts) | HTTP checks: method, origin, cookie, size |
 
-![O. Reg. 991 SQL Audit Ledger and Effect RPC Inspector](docs/uat/06-audit-rpc-inspector.png)
+Stack: TanStack Start, React 19, StyleX, Effect 4, Cloudflare Workers with a SQLite Durable Object.
 
-## Architecture
+## Tests
 
-- **Frontend:** TanStack Start (`@tanstack/react-start` + `@tanstack/react-router`) with React 19 SSR and build-time atomic CSS compiled by StyleX (`@stylexjs/stylex` + `@stylexjs/unplugin`).
-- **Typed Domain & RPC Layer:** `effect` (`Effect.gen`, `Schema`, `Data.TaggedError`, `Context.Tag`, `Layer`) over `POST /api/rpc/:procedure` with structured HTTP status mapping (`409` conflict, `422` PII/code validation, `403` RIBO/CASL policy block, `400` schema/override validation).
-- **Dual SQLite Parity:** A single `SqlExecutor` interface runs identical SQLite DDL, transactions, and optimistic-concurrency updates on:
-  - **Production:** Cloudflare Workers + SQLite-backed Durable Object (`BrokerWorkspaceDO` via `ctx.storage.sql` + live `/api/events` SSE fan-out, defined in `cloudflare.config.ts`).
-  - **Local Tests & Docker:** Node 22 built-in `node:sqlite` (`DatabaseSync`) with zero native addon build step.
+```bash
+npm run check   # types, lint, tests, build
+```
 
-## Verification & Blind Compliance Benchmark
+- **Scenarios:** all 12 examples, checked at the end of each.
+- **Ownership:** 300 random sequences of messages, takeovers, hand backs and STOPs. Ava must never send while she is not in charge.
+- **Takeover mid-reply:** Ava's reply is paused in flight, a broker takes over, then the reply resumes and must be blocked.
+- **Failure:** a crash in the middle of a command leaves nothing half saved.
 
-### Automated Tests (`npm test`)
+### How good is the call checker?
 
-All 5 Vitest suites (11 test cases including a 50-round concurrent race stress test and 14 unseen blind compliance transcripts) pass in ~250ms:
+Not very, and the test says so. There are 14 labelled calls in [`tests/blind-holdout-cases.json`](tests/blind-holdout-cases.json):
 
-- `tests/handoff-race.test.ts` — Verifies atomic SQL takeover, stale-version rejection (`409 HandoffVersionConflict`), and **0 duplicate outbound messages across 50 alternating Broker-vs-Ava concurrent races**.
-- `tests/channels-compliance.test.ts` — Verifies unencrypted SMS PII blocking & log masking, encrypted iMessage PII routing, 4-digit `YES <code>` verification lock, atomic CASL `STOP` suppression across subsequent broker replies, and Terms §5.3 RIBO pending action escalation & approval.
-- `tests/peter-engine.test.ts` — Verifies Overland Water promise-vs-bound E&O diffing, Principal Broker `400 OverrideReasonRequired` enforcement, and live SQLite score recalculation.
-- `tests/rpc-integration.test.ts` — Verifies Effect `Schema` validation, HTTP RPC serialization, and O. Reg. 991 RIBO Spot-Check JSON bundle export.
-- `tests/blind-holdout.test.ts` — Evaluates the deterministic 6-lens Peter scorer against **14 unseen Canadian brokerage transcripts** (`tests/blind-holdout-cases.json`) authored completely blind to `src/domain/peter-engine.ts`:
-  - **First-run blind score (unmodified engine):** **12/14** violation detection with **3/3 (0 false positives)** on compliant calls. The blind run exposed three real natural-language gaps: Ontario TAC steering phrased as *"no point running quotes / underwriting filter"*, wider moral-hazard phrasing (*"leave rideshare and delivery completely off the auto application"*), and coercive deadline framing (*"if you don't sign before 5 PM ... price is going to double"*).
-  - **Post-hardening score:** **14/14** detection with **0 false positives**.
+| Question | Right |
+| --- | --- |
+| Does this call have a problem at all? | 14 of 14 |
+| Is it serious enough that it must be fixed? | 10 of 14 |
+| Are the exact categories right? | 3 of 14 |
 
-### Live End-to-End Browser UAT
+The rules were tuned after the first run (12 of 14 on the first question), so this is no longer a blind test. Part of the last row is that the labels and the rules define the six categories differently. That still needs fixing.
 
-Verified directly against `https://broker-desk.robinzhongsh2.workers.dev` in Chromium:
-- Live `/api/health` returning `Cloudflare Workers + SQLite Durable Object` (`25 ms` worker startup).
-- Simulated Broker-vs-Ava race condition proving `v3 -> v4` lock commit and `409 HandoffVersionConflict` fencing.
-- Verified `422 PiiOverSmsBlocked` masking, Terms §5.3 RIBO draft approval (`v4 -> v5`), `400 OverrideReasonRequired`, live pre-bind flag resolution updating SQLite KPIs, real-time transcript upload & scoring, RIBO Spot-Check JSON download (`28,991 bytes`), and full SQLite persistence surviving both a full Worker redeploy and hard browser reload.
-
-## Running Locally
+## Run it
 
 ```bash
 npm install
-npm run typecheck
-npm test
-npm run dev
+npm run dev     # http://localhost:3000
 ```
 
-Or with Docker:
+There is a `Dockerfile` too. It has not been tested since the rewrite.
 
-```bash
-docker compose up --build
-```
+## Known gaps
 
-Deploy to Cloudflare Workers:
+- No login. Anyone can act as any broker inside their own copy. A real version needs accounts and licence checks.
+- No limit on how many copies one person can create.
+- Only Ontario driver's licence and payment card formats are hidden.
+- The page loads its data in the browser, not on the server.
+- No CI yet. `npm run deploy` runs every check first.
 
-```bash
-npm run deploy
-```
-
-## Limitations & What Production Would Add
-
-BrokerDesk simulates Canadian brokerage workflows deterministically against public FSRA, RIBO, O. Reg. 991, and CASL rules without connecting to live carrier portals, Applied Epic production tenants, Clerk org SSO, or live Zoom Phone / Twilio / Apple Business Chat webhooks. Production deployment would pair this Durable Object ownership lock and Effect RPC layer with real carrier-manual retrieval (Edward), live voice/iMessage webhooks, and brokerage-scoped RBAC.
+![Call checker](docs/screenshots/call-checker.png)

@@ -1,112 +1,109 @@
 import { DurableObject } from 'cloudflare:workers'
-import { handleRpcHttpRequest } from '../domain/rpc-router'
-import { createCloudflareSqlAdapter } from '../domain/sql-adapter'
+import { ManagedRuntime } from 'effect'
+import { initDesk, nextDraftDue, settleDrafts } from '../domain/desk'
+import { initPeter } from '../domain/peter/service'
+import { handleRpc } from '../domain/router'
+import { createCloudflareSql, sqlLayer } from '../domain/sql'
+import { LiveUpdates } from './live-updates'
 
-export interface WorkerEnv {
-  BROKER_WORKSPACE: DurableObjectNamespace
+const MAX_BODY_BYTES = 64 * 1024
+/** A visitor's private copy is deleted after a day without use. */
+const IDLE_MS = 24 * 60 * 60 * 1000
+
+const refuse = (status: number, tag: string, message: string) =>
+  Response.json({ ok: false, error: { tag, message } }, { status })
+
+/** Stops reading as soon as the limit is passed, whatever Content-Length claims. */
+async function readLimited(request: Request): Promise<string | null> {
+  if (request.body === null) return ''
+  const reader = request.body.getReader()
+  const chunks: Array<Uint8Array> = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > MAX_BODY_BYTES) {
+      await reader.cancel()
+      return null
+    }
+    chunks.push(value)
+  }
+  const all = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    all.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder().decode(all)
 }
 
-export class BrokerWorkspaceDO extends DurableObject<WorkerEnv> {
-  private readonly sseClients = new Set<WritableStreamDefaultWriter<Uint8Array>>()
-  private readonly encoder = new TextEncoder()
+/** One per visitor. It runs one thing at a time and owns that visitor's database. */
+export class BrokerWorkspaceDO extends DurableObject {
+  private readonly db = createCloudflareSql(this.ctx.storage)
+  private readonly runtime = ManagedRuntime.make(sqlLayer(this.db))
+  private readonly live = new LiveUpdates()
+  private ready = false
 
-  private broadcast(eventName: string, payload: Record<string, unknown>): void {
-    const chunk = this.encoder.encode(
-      `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`,
-    )
-    for (const writer of this.sseClients) {
-      writer.write(chunk).catch(() => {
-        this.sseClients.delete(writer)
-      })
-    }
+  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
+    super(ctx, env)
+    void ctx.blockConcurrencyWhile(async () => this.setUp())
   }
 
-  async fetch(request: Request): Promise<Response> {
-    const url = new URL(request.url)
-    const workspaceId =
-      request.headers.get('x-workspace-id') ||
-      url.searchParams.get('ws') ||
-      'demo-brokerage-on'
-
-    if (url.pathname === '/api/health') {
-      return Response.json({
-        ok: true,
-        service: 'broker-desk',
-        runtime: 'Cloudflare Workers + SQLite Durable Object',
-        workspaceId,
-        timestamp: new Date().toISOString(),
-      })
-    }
-
-    if (url.pathname === '/api/events') {
-      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>()
-      const writer = writable.getWriter()
-      this.sseClients.add(writer)
-
-      const hello = this.encoder.encode(
-        `event: connected\ndata: ${JSON.stringify({ workspaceId, runtime: 'Cloudflare DO SQLite' })}\n\n`,
-      )
-      writer.write(hello).catch(() => {
-        this.sseClients.delete(writer)
-      })
-
-      request.signal.addEventListener('abort', () => {
-        this.sseClients.delete(writer)
-        writer.close().catch(() => {})
-      })
-
-      return new Response(readable, {
-        headers: {
-          'content-type': 'text/event-stream',
-          'cache-control': 'no-cache',
-          connection: 'keep-alive',
-        },
-      })
-    }
-
-    const rpcMatch = url.pathname.match(/^\/api\/rpc\/([A-Za-z0-9_]+)$/)
-    if (rpcMatch) {
-      const procedure = rpcMatch[1]
-      let body: unknown = {}
-      if (request.method === 'POST') {
-        const text = await request.text()
-        if (text.trim().length > 0) {
-          try {
-            body = JSON.parse(text)
-          } catch {
-            return Response.json(
-              {
-                ok: false,
-                error: {
-                  tag: 'ValidationError',
-                  httpStatus: 400,
-                  message: 'Malformed JSON body.',
-                  details: { procedure },
-                },
-              },
-              { status: 400 },
-            )
-          }
-        }
-      }
-
-      const executor = createCloudflareSqlAdapter(this.ctx.storage)
-      const result = await handleRpcHttpRequest(executor, procedure, body, workspaceId)
-
-      if (result.mutated) {
-        this.broadcast('workspace_updated', {
-          procedure,
-          status: result.status,
-          at: new Date().toISOString(),
-        })
-      }
-
-      return Response.json(result.body, { status: result.status })
-    }
-
-    return Response.json(
-      { ok: false, error: { tag: 'NotFoundError', message: 'Unknown API route' } },
-      { status: 404 },
-    )
+  /** Creates tables and example data once, when the object starts. */
+  private setUp(): void {
+    if (this.ready) return
+    const now = new Date()
+    initDesk(this.db, now)
+    initPeter(this.db, now)
+    this.ready = true
   }
+
+  /** One alarm serves both jobs: sending Ava's replies and cleaning up idle copies. */
+  private async schedule(): Promise<void> {
+    await this.ctx.storage.setAlarm(nextDraftDue(this.db) ?? Date.now() + IDLE_MS)
+  }
+
+  override async alarm(): Promise<void> {
+    if (nextDraftDue(this.db) === null) {
+      await this.ctx.storage.deleteAll()
+      this.ready = false
+      return
+    }
+    for (const { threadId } of await this.runtime.runPromise(settleDrafts)) {
+      this.live.publish({ threadId, version: null })
+    }
+    await this.schedule()
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    this.setUp()
+    const { pathname } = new URL(request.url)
+    if (pathname === '/api/events' && request.method === 'GET') return this.live.open()
+
+    const name = /^\/api\/rpc\/([A-Za-z]+)$/.exec(pathname)?.[1]
+    if (name === undefined) return refuse(404, 'NotFound', 'Unknown request.')
+
+    const text = await readLimited(request)
+    if (text === null) return refuse(413, 'TooLarge', 'That is too much text.')
+    let raw: unknown
+    try {
+      raw = JSON.parse(text === '' ? '{}' : text)
+    } catch {
+      return refuse(400, 'InvalidInput', 'That request is not valid JSON.')
+    }
+
+    const result = await handleRpc((effect) => this.runtime.runPromiseExit(effect, { signal: request.signal }), name, raw)
+    if (result.changed) {
+      this.live.publish(changedThread(result.body))
+      await this.schedule()
+    }
+    return Response.json(result.body, { status: result.status, headers: { 'cache-control': 'no-store' } })
+  }
+}
+
+/** The version lets the page that made the change skip a second load. */
+function changedThread(body: unknown): { threadId: string | null; version: number | null } {
+  const thread = (body as { data?: { thread?: { id: string; version: number } } }).data?.thread
+  return { threadId: thread?.id ?? null, version: thread?.version ?? null }
 }

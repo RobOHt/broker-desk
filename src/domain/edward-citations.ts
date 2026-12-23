@@ -1,4 +1,4 @@
-import type { EdwardCitation } from './schemas'
+import type { EdwardCitation } from './model'
 
 export const EDWARD_CITATIONS: ReadonlyArray<EdwardCitation> = [
   {

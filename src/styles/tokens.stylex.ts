@@ -1,44 +1,28 @@
 import * as stylex from '@stylexjs/stylex'
 
+/** Dark mode follows the device setting. Every colour in the app comes from here. */
+const DARK = '@media (prefers-color-scheme: dark)'
+
 export const colors = stylex.defineVars({
-  bgCanvas: '#faf9f7',
-  bgSurface: '#ffffff',
-  bgSubtle: '#f5f3ef',
-  bgHover: '#f0ede7',
-  border: '#e7e4de',
-  borderStrong: '#d4cfc6',
-  textPrimary: '#18181b',
-  textSecondary: '#52525b',
-  textMuted: '#71717a',
-  coral: '#ef7025',
-  coralHover: '#d85f18',
-  coralSoft: '#fff3ec',
-  coralBorder: '#f8cfb7',
-  green: '#15803d',
-  greenSoft: '#ecfdf3',
-  greenBorder: '#bbf7d0',
-  amber: '#b45309',
-  amberSoft: '#fffbeb',
-  amberBorder: '#fde68a',
-  red: '#b91c1c',
-  redSoft: '#fef2f2',
-  redBorder: '#fecaca',
-  blue: '#0b74e8',
-  blueSoft: '#eff6ff',
-  blueBorder: '#bfdbfe',
-  teal: '#0f766e',
-  tealSoft: '#f0fdfa',
-  tealBorder: '#99f6e4',
+  canvas: { default: '#f7f6f3', [DARK]: '#151413' },
+  surface: { default: '#ffffff', [DARK]: '#1f1e1c' },
+  subtle: { default: '#f1efea', [DARK]: '#2a2826' },
+  border: { default: '#dedad2', [DARK]: '#3d3a36' },
+  text: { default: '#1c1b1a', [DARK]: '#f1eee9' },
+  muted: { default: '#5f5b55', [DARK]: '#b0aaa1' },
+  accent: { default: '#b8480f', [DARK]: '#f2935c' },
+  accentHover: { default: '#983a0a', [DARK]: '#f7ab7e' },
+  onAccent: { default: '#ffffff', [DARK]: '#1f1206' },
+  accentSoft: { default: '#fdf0e8', [DARK]: '#3a2519' },
+  accentBorder: { default: '#eec3a8', [DARK]: '#70432a' },
+  good: { default: '#17693a', [DARK]: '#7fd3a0' },
+  goodSoft: { default: '#e9f6ee', [DARK]: '#1a3325' },
+  warn: { default: '#8a5300', [DARK]: '#f0c063' },
+  warnSoft: { default: '#fdf4dd', [DARK]: '#3a2e14' },
+  bad: { default: '#a92318', [DARK]: '#ff9d92' },
+  badSoft: { default: '#fdeeec', [DARK]: '#43201c' },
+  broker: { default: '#1f56a8', [DARK]: '#9cc1f7' },
+  brokerSoft: { default: '#eaf1fb', [DARK]: '#1c2c44' },
 })
 
-export const radii = stylex.defineVars({
-  sm: '6px',
-  md: '10px',
-  lg: '14px',
-  pill: '9999px',
-})
-
-export const fonts = stylex.defineVars({
-  sans: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-  mono: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-})
+export const radii = stylex.defineVars({ small: '8px', large: '14px', pill: '999px' })

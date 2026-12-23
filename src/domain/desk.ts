@@ -1,0 +1,705 @@
+import { Clock, Effect, Result, Schema } from 'effect'
+import { BROKERS, STARTING_CHATS, templateById, type ChatTemplate } from './chats'
+import { EDWARD_CITATIONS } from './edward-citations'
+import { avaMaySend, decideInbound, transition } from './decide'
+import {
+  AlreadyResolved,
+  CustomerOptedOut,
+  LimitReached,
+  NotFound,
+  NotYourChat,
+  UnknownBroker,
+  VersionConflict,
+} from './errors'
+import {
+  ApprovalRow,
+  AuditEvent,
+  Draft,
+  Message,
+  ThreadId,
+  ThreadRow,
+  type Approval,
+  type ApprovalId,
+  type Broker,
+  type BrokerId,
+  type Channel,
+  type RequestState,
+  type Thread,
+  type ThreadState,
+  type ThreadView,
+  type WorkspaceView,
+} from './model'
+import { maskPii } from './privacy'
+import { SCENARIOS } from './scenarios'
+import { SCHEMA, SqlDb, type SqlExecutor, type SqlRow } from './sql'
+
+/** How long Ava "types" before her reply goes out. Long enough to click Take over. */
+export const TYPING_MS = 3500
+export const MAX_THREADS = 80
+const MAX_MESSAGES_PER_THREAD = 200
+
+/* ------------------------------------------------------------------ *
+ * Small storage helpers. All of them run inside a caller's transaction.
+ * ------------------------------------------------------------------ */
+
+export const camelRow = (row: SqlRow): SqlRow =>
+  Object.fromEntries(
+    Object.entries(row).map(([key, value]) => [key.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase()), value]),
+  )
+
+const threadFromRow = Schema.decodeUnknownSync(ThreadRow)
+const approvalFromRow = Schema.decodeUnknownSync(ApprovalRow)
+const messageFromRow = Schema.decodeUnknownSync(Message)
+const draftFromRow = Schema.decodeUnknownSync(Draft)
+const eventFromRow = Schema.decodeUnknownSync(AuditEvent)
+const threadId = Schema.decodeUnknownSync(ThreadId)
+
+export interface Entry {
+  readonly threadId: string | null
+  readonly actor: string
+  readonly event: string
+  readonly outcome?: 'ok' | 'blocked'
+  readonly detail: string
+  readonly before?: number
+  readonly after?: number
+}
+
+export function record(db: SqlExecutor, now: string, entry: Entry): void {
+  db.exec(
+    `INSERT INTO audit_events (thread_id, actor, event, outcome, detail, version_before, version_after, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    entry.threadId,
+    entry.actor,
+    entry.event,
+    entry.outcome ?? 'ok',
+    entry.detail,
+    entry.before ?? null,
+    entry.after ?? null,
+    now,
+  )
+}
+
+function addMessage(
+  db: SqlExecutor,
+  now: string,
+  message: {
+    readonly thread: Pick<Thread, 'id'>
+    readonly channel: Channel
+    readonly sender: Message['sender']
+    readonly senderName: string
+    readonly body: string
+    readonly note?: string | null
+  },
+): void {
+  db.exec(
+    `INSERT INTO messages (id, thread_id, channel, sender, sender_name, body, note, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    crypto.randomUUID(),
+    message.thread.id,
+    message.channel,
+    message.sender,
+    message.senderName,
+    message.body,
+    message.note ?? null,
+    now,
+  )
+}
+
+function addApproval(
+  db: SqlExecutor,
+  now: string,
+  thread: Pick<Thread, 'id'>,
+  approval: { channel: Channel; body: string; reason: string; citationIds: ReadonlyArray<string> },
+): void {
+  db.exec(
+    `INSERT INTO approvals (id, thread_id, channel, body, reason, citation_ids, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+    crypto.randomUUID(),
+    thread.id,
+    approval.channel,
+    approval.body,
+    approval.reason,
+    JSON.stringify(approval.citationIds),
+    now,
+  )
+}
+
+function findThread(db: SqlExecutor, id: string): Result.Result<Thread, NotFound> {
+  const row = db.exec('SELECT * FROM threads WHERE id = ?', id)[0]
+  return row === undefined
+    ? Result.fail(new NotFound({ message: 'That chat does not exist.' }))
+    : Result.succeed(threadFromRow(camelRow(row)))
+}
+
+/**
+ * The only place that changes a chat. It always moves the version forward by one,
+ * and only from the version the caller read.
+ */
+function saveThread(
+  db: SqlExecutor,
+  now: string,
+  thread: Thread,
+  change: { readonly state?: ThreadState; readonly request?: RequestState },
+): Thread {
+  const next = { ...thread, ...change, version: thread.version + 1, updatedAt: now }
+  const rows = db.exec(
+    `UPDATE threads SET state = ?, request = ?, version = ?, updated_at = ?
+     WHERE id = ? AND version = ? RETURNING id`,
+    JSON.stringify(next.state),
+    JSON.stringify(next.request),
+    next.version,
+    now,
+    thread.id,
+    thread.version,
+  )
+  // Reads and writes share one transaction, so this cannot happen. If it does, roll back.
+  if (rows.length !== 1) throw new Error(`Lost update on ${thread.id} at version ${thread.version}`)
+  return next
+}
+
+function checkVersion(thread: Thread, expected: number): Result.Result<Thread, VersionConflict> {
+  return thread.version === expected
+    ? Result.succeed(thread)
+    : Result.fail(
+        new VersionConflict({
+          expected,
+          actual: thread.version,
+          message: `Someone changed this chat first. You had version ${expected}, it is now ${thread.version}.`,
+        }),
+      )
+}
+
+function findBroker(id: BrokerId): Result.Result<Broker, UnknownBroker> {
+  const broker = BROKERS.find((b) => b.id === id)
+  return broker === undefined
+    ? Result.fail(new UnknownBroker({ message: 'That broker is not on this team.' }))
+    : Result.succeed(broker)
+}
+
+const optedOut = () => new CustomerOptedOut({ message: 'This customer opted out. Messages can’t be sent.' })
+
+function refuse<E extends { readonly message: string }>(
+  db: SqlExecutor,
+  now: string,
+  thread: Thread,
+  actor: string,
+  event: string,
+  error: E,
+): Result.Result<never, E> {
+  record(db, now, {
+    threadId: thread.id,
+    actor,
+    event,
+    outcome: 'blocked',
+    detail: error.message,
+    before: thread.version,
+    after: thread.version,
+  })
+  return Result.fail(error)
+}
+
+function viewThread(db: SqlExecutor, thread: Thread): ThreadView {
+  const rows = (table: string, limit: number) =>
+    db
+      .exec(`SELECT * FROM (SELECT * FROM ${table} WHERE thread_id = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq`, thread.id, limit)
+      .map(camelRow)
+  return {
+    thread,
+    messages: rows('messages', MAX_MESSAGES_PER_THREAD).map((r) => messageFromRow(r)),
+    drafts: rows('drafts', 50).map((r) => draftFromRow(r)),
+    approvals: rows('approvals', 50).map((r) => approvalFromRow(r)),
+    events: rows('audit_events', 100).map((r) => eventFromRow(r)),
+  }
+}
+
+/**
+ * Runs one command as one transaction. The body reads, decides and writes with no
+ * gap in between. A refusal still commits, so it is in the log. A throw rolls back
+ * everything and surfaces as a defect, not as an expected error.
+ */
+const command = <A, E>(
+  name: string,
+  body: (db: SqlExecutor, now: Date) => Result.Result<A, E>,
+): Effect.Effect<A, E, SqlDb> =>
+  Effect.gen(function* () {
+    const db = yield* SqlDb
+    const now = new Date(yield* Clock.currentTimeMillis)
+    return yield* Effect.fromResult(db.transaction(() => body(db, now)))
+  }).pipe(Effect.withSpan(`Desk.${name}`))
+
+/* ------------------------------------------------------------------ *
+ * Set up
+ * ------------------------------------------------------------------ */
+
+function openChat(db: SqlExecutor, now: Date, template: ChatTemplate, scenarioId: string | null): Thread {
+  const at = now.toISOString()
+  const thread: Thread = {
+    id: threadId(crypto.randomUUID()),
+    customerName: template.customerName,
+    channel: template.channel,
+    scenarioId,
+    state: template.state,
+    request: template.request(now),
+    policy: template.policy,
+    version: 1,
+    createdAt: at,
+    updatedAt: at,
+  }
+  db.exec(
+    `INSERT INTO threads (id, customer_name, channel, scenario_id, state, request, policy, version, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    thread.id,
+    thread.customerName,
+    thread.channel,
+    scenarioId,
+    JSON.stringify(thread.state),
+    JSON.stringify(thread.request),
+    JSON.stringify(thread.policy),
+    thread.version,
+    at,
+    at,
+  )
+  for (const m of template.messages(thread.request)) addMessage(db, at, { thread, channel: template.channel, ...m })
+  if (template.approval !== undefined) addApproval(db, at, thread, { channel: template.channel, ...template.approval })
+  record(db, at, { threadId: thread.id, actor: 'System', event: 'CHAT_OPENED', detail: 'Example chat created.', after: 1 })
+  return thread
+}
+
+/** Called once when the database opens, never per request. */
+export function initDesk(db: SqlExecutor, now: Date): void {
+  db.transaction(() => {
+    for (const statement of SCHEMA) db.exec(statement)
+    if (db.exec('SELECT id FROM threads LIMIT 1').length > 0) return
+    for (const template of STARTING_CHATS) openChat(db, now, template, null)
+  })
+}
+
+/* ------------------------------------------------------------------ *
+ * Reads
+ * ------------------------------------------------------------------ */
+
+export const getWorkspace = Effect.gen(function* () {
+  const db = yield* SqlDb
+  const threads = db
+    .exec('SELECT * FROM threads ORDER BY updated_at DESC, rowid DESC LIMIT ?', MAX_THREADS)
+    .map((row) => threadFromRow(camelRow(row)))
+  return {
+    brokers: BROKERS,
+    citations: EDWARD_CITATIONS,
+    threads: threads.map((t) => ({
+      id: t.id,
+      customerName: t.customerName,
+      covers: t.policy.covers,
+      scenarioId: t.scenarioId,
+      state: t.state,
+      version: t.version,
+      updatedAt: t.updatedAt,
+    })),
+  } satisfies WorkspaceView
+}).pipe(Effect.withSpan('Desk.getWorkspace'))
+
+export const getThread = (input: { readonly threadId: ThreadId }) =>
+  command('getThread', (db) => Result.map(findThread(db, input.threadId), (t) => viewThread(db, t)))
+
+export const auditLog = Effect.gen(function* () {
+  const db = yield* SqlDb
+  const total = Number(db.exec('SELECT COUNT(*) AS n FROM audit_events')[0]?.n ?? 0)
+  const events = db.exec('SELECT * FROM audit_events ORDER BY seq DESC LIMIT 150').map((r) => eventFromRow(camelRow(r)))
+  return { total, events }
+}).pipe(Effect.withSpan('Desk.auditLog'))
+
+/** Every event, oldest first. Nothing is cut off. */
+export const exportAudit = Effect.gen(function* () {
+  const db = yield* SqlDb
+  const now = new Date(yield* Clock.currentTimeMillis).toISOString()
+  const events = db.exec('SELECT * FROM audit_events ORDER BY seq').map((r) => eventFromRow(camelRow(r)))
+  return { exportedAt: now, total: events.length, events }
+}).pipe(Effect.withSpan('Desk.exportAudit'))
+
+/* ------------------------------------------------------------------ *
+ * Commands
+ * ------------------------------------------------------------------ */
+
+export const startScenario = (input: { readonly scenarioId: string }) =>
+  command('startScenario', (db, now): Result.Result<ThreadView, NotFound | LimitReached> => {
+    const scenario = SCENARIOS.find((s) => s.id === input.scenarioId)
+    if (scenario === undefined) return Result.fail(new NotFound({ message: 'That example does not exist.' }))
+    const count = Number(db.exec('SELECT COUNT(*) AS n FROM threads')[0]?.n ?? 0)
+    if (count >= MAX_THREADS) {
+      return Result.fail(new LimitReached({ message: 'This demo is full. It clears itself after a day without use.' }))
+    }
+    return Result.succeed(viewThread(db, openChat(db, now, templateById(scenario.chat), scenario.id)))
+  })
+
+export const customerMessage = (input: {
+  readonly threadId: ThreadId
+  readonly channel: Channel
+  readonly body: string
+}) =>
+  command('customerMessage', (db, date): Result.Result<ThreadView, NotFound | LimitReached> => {
+    const now = date.toISOString()
+    const found = findThread(db, input.threadId)
+    if (Result.isFailure(found)) return Result.fail(found.failure)
+    const thread = found.success
+    const count = Number(db.exec('SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?', thread.id)[0]?.n ?? 0)
+    if (count >= MAX_MESSAGES_PER_THREAD) return Result.fail(new LimitReached({ message: 'This example chat is full. Start a new one.' }))
+
+    // Mask first. Nothing below ever sees the real number.
+    const masked = maskPii(input.body.trim())
+    const decision = decideInbound(
+      thread,
+      { text: masked.text, pii: masked.found, channel: input.channel },
+      { now: date, newCode: randomCode(), newTicket: `CHG-${crypto.randomUUID().slice(0, 6).toUpperCase()}` },
+    )
+
+    const say = (note: string | null) =>
+      addMessage(db, now, {
+        thread,
+        channel: input.channel,
+        sender: 'customer',
+        senderName: thread.customerName,
+        body: masked.text,
+        note,
+      })
+    const log = (event: string, detail: string, after: Thread, outcome: 'ok' | 'blocked' = 'ok') =>
+      record(db, now, { threadId: thread.id, actor: 'Ava', event, detail, outcome, before: thread.version, after: after.version })
+    const system = (body: string) =>
+      addMessage(db, now, { thread, channel: input.channel, sender: 'system', senderName: 'BrokerDesk', body })
+
+    switch (decision._tag) {
+      case 'OptOut': {
+        const next = transition(thread.state, { _tag: 'CustomerSaidStop', at: now })
+        if (next === null) throw new Error('Opt out was refused')
+        say(null)
+        const saved = saveThread(db, now, thread, { state: next })
+        db.exec(`UPDATE approvals SET status = 'cancelled', resolved_at = ? WHERE thread_id = ? AND status = 'pending'`, now, thread.id)
+        system('The customer opted out. Nobody can send them messages now, not Ava and not a broker.')
+        log('CUSTOMER_OPTED_OUT', 'STOP received. All sending is off.', saved)
+        break
+      }
+      case 'Silent': {
+        say(decision.why)
+        const saved = saveThread(db, now, thread, {})
+        log('AVA_STAYED_SILENT', decision.why, saved, 'blocked')
+        break
+      }
+      case 'AskBroker': {
+        const next = transition(thread.state, { _tag: 'AvaNeedsHelp', reason: decision.reason })
+        if (next === null) throw new Error('Hand off was refused')
+        say(null)
+        const saved = saveThread(db, now, thread, { state: next })
+        if (decision.proposedReply !== null) {
+          addApproval(db, now, thread, {
+            channel: input.channel,
+            body: decision.proposedReply,
+            reason: decision.why,
+            citationIds: decision.citationIds,
+          })
+        }
+        system(`Ava stopped here. ${decision.why}`)
+        log('SENT_TO_BROKER', decision.why, saved, 'blocked')
+        break
+      }
+      case 'AvaReplies': {
+        say(decision.note)
+        const saved = saveThread(db, now, thread, { request: decision.request })
+        rebaseDrafts(db, saved)
+        db.exec(
+          `INSERT INTO drafts (id, thread_id, channel, body, base_version, status, due_at, created_at)
+           VALUES (?, ?, ?, ?, ?, 'typing', ?, ?)`,
+          crypto.randomUUID(),
+          thread.id,
+          input.channel,
+          decision.body,
+          saved.version,
+          new Date(date.getTime() + TYPING_MS).toISOString(),
+          now,
+        )
+        log(decision.event, decision.note ?? 'Ava is writing a reply.', saved)
+        break
+      }
+    }
+    return Result.map(findThread(db, thread.id), (t) => viewThread(db, t))
+  })
+
+/**
+ * Ava is still in charge and nothing took the chat from her, so replies she is
+ * already writing stay valid. A takeover or a STOP never calls this, which leaves
+ * those drafts on an old version and gets them blocked.
+ */
+function rebaseDrafts(db: SqlExecutor, thread: Thread): void {
+  db.exec(`UPDATE drafts SET base_version = ? WHERE thread_id = ? AND status = 'typing' AND base_version = ?`,
+    thread.version, thread.id, thread.version - 1)
+}
+
+function randomCode(): string {
+  const n = crypto.getRandomValues(new Uint32Array(1))[0] ?? 0
+  return String(1000 + (n % 9000))
+}
+
+/**
+ * Sends or blocks every reply whose typing time is up. Permission is checked here,
+ * at the moment of sending, not when Ava started writing.
+ */
+export const settleDrafts = Effect.gen(function* () {
+  const db = yield* SqlDb
+  const date = new Date(yield* Clock.currentTimeMillis)
+  const now = date.toISOString()
+  const due = db.exec(`SELECT id FROM drafts WHERE status = 'typing' AND due_at <= ? ORDER BY seq`, now)
+  const settled: Array<{ threadId: ThreadId; status: 'sent' | 'blocked' }> = []
+  for (const { id } of due) {
+    const outcome = db.transaction(() => settleDraft(db, now, String(id)))
+    if (outcome !== null) settled.push(outcome)
+  }
+  return settled
+}).pipe(Effect.withSpan('Desk.settleDrafts'))
+
+function settleDraft(db: SqlExecutor, now: string, id: string) {
+  // Re-read inside the transaction. A second worker finds nothing and does nothing.
+  const row = db.exec(`SELECT * FROM drafts WHERE id = ? AND status = 'typing'`, id)[0]
+  if (row === undefined) return null
+  const draft = draftFromRow(camelRow(row))
+  const found = findThread(db, draft.threadId)
+  if (Result.isFailure(found)) throw new Error(`Draft ${id} has no chat`)
+  const thread = found.success
+
+  if (!avaMaySend(thread, draft.baseVersion)) {
+    const reason =
+      thread.state._tag === 'OptedOut'
+        ? 'The customer opted out while Ava was typing.'
+        : thread.state._tag === 'AvaHandling'
+          ? 'The chat changed hands while Ava was typing.'
+          : 'A broker took over while Ava was typing.'
+    db.exec(`UPDATE drafts SET status = 'blocked', blocked_reason = ?, settled_at = ? WHERE id = ?`, reason, now, id)
+    record(db, now, {
+      threadId: thread.id,
+      actor: 'Ava',
+      event: 'AVA_REPLY_BLOCKED',
+      outcome: 'blocked',
+      detail: `${reason} Her reply was based on version ${draft.baseVersion}, the chat is on ${thread.version}.`,
+      before: thread.version,
+      after: thread.version,
+    })
+    return { threadId: thread.id, status: 'blocked' as const }
+  }
+
+  const saved = saveThread(db, now, thread, {})
+  addMessage(db, now, { thread, channel: draft.channel, sender: 'ava', senderName: 'Ava', body: draft.body })
+  db.exec(`UPDATE drafts SET status = 'sent', settled_at = ? WHERE id = ?`, now, id)
+  rebaseDrafts(db, saved)
+  record(db, now, {
+    threadId: thread.id,
+    actor: 'Ava',
+    event: 'AVA_REPLY_SENT',
+    detail: `Still in charge on version ${thread.version}, so the reply went out.`,
+    before: thread.version,
+    after: saved.version,
+  })
+  return { threadId: thread.id, status: 'sent' as const }
+}
+
+/** When the next reply is due, or null when Ava isn't typing anywhere. */
+export function nextDraftDue(db: SqlExecutor): number | null {
+  const due = db.exec(`SELECT MIN(due_at) AS due FROM drafts WHERE status = 'typing'`)[0]?.due
+  return typeof due === 'string' ? Date.parse(due) : null
+}
+
+export const takeOver = (input: {
+  readonly threadId: ThreadId
+  readonly expectedVersion: number
+  readonly brokerId: BrokerId
+}) =>
+  command(
+    'takeOver',
+    (db, date): Result.Result<ThreadView, NotFound | UnknownBroker | CustomerOptedOut | VersionConflict> => {
+      const now = date.toISOString()
+      const broker = findBroker(input.brokerId)
+      if (Result.isFailure(broker)) return Result.fail(broker.failure)
+      const found = findThread(db, input.threadId)
+      if (Result.isFailure(found)) return Result.fail(found.failure)
+      const thread = found.success
+      const who = broker.success
+
+      const next = transition(thread.state, { _tag: 'BrokerTookOver', brokerId: who.id })
+      if (next === null) return refuse(db, now, thread, who.name, 'TAKE_OVER_REFUSED', optedOut())
+      const version = checkVersion(thread, input.expectedVersion)
+      if (Result.isFailure(version)) return refuse(db, now, thread, who.name, 'TAKE_OVER_REFUSED', version.failure)
+
+      const saved = saveThread(db, now, thread, { state: next })
+      addMessage(db, now, {
+        thread,
+        channel: thread.channel,
+        sender: 'system',
+        senderName: 'BrokerDesk',
+        body: `${who.name} took over. Ava can’t send anything now.`,
+      })
+      record(db, now, {
+        threadId: thread.id,
+        actor: who.name,
+        event: 'BROKER_TOOK_OVER',
+        detail: `${who.name} (${who.licence}) is in charge.`,
+        before: thread.version,
+        after: saved.version,
+      })
+      return Result.succeed(viewThread(db, saved))
+    },
+  )
+
+/** Finds the chat and checks that this broker is the one in charge. */
+function brokerInCharge(
+  db: SqlExecutor,
+  now: string,
+  event: string,
+  input: { readonly threadId: ThreadId; readonly expectedVersion: number; readonly brokerId: BrokerId },
+): Result.Result<{ thread: Thread; broker: Broker }, NotFound | UnknownBroker | CustomerOptedOut | NotYourChat | VersionConflict> {
+  const broker = findBroker(input.brokerId)
+  if (Result.isFailure(broker)) return Result.fail(broker.failure)
+  const found = findThread(db, input.threadId)
+  if (Result.isFailure(found)) return Result.fail(found.failure)
+  const thread = found.success
+  const who = broker.success
+  if (thread.state._tag === 'OptedOut') return refuse(db, now, thread, who.name, event, optedOut())
+  if (thread.state._tag !== 'BrokerHandling' || thread.state.brokerId !== who.id) {
+    return refuse(db, now, thread, who.name, event, new NotYourChat({ message: 'Take over this chat before you do that.' }))
+  }
+  const version = checkVersion(thread, input.expectedVersion)
+  if (Result.isFailure(version)) return refuse(db, now, thread, who.name, event, version.failure)
+  return Result.succeed({ thread, broker: who })
+}
+
+export const handBack = (input: {
+  readonly threadId: ThreadId
+  readonly expectedVersion: number
+  readonly brokerId: BrokerId
+}) =>
+  command('handBack', (db, date) => {
+    const now = date.toISOString()
+    return Result.map(brokerInCharge(db, now, 'HAND_BACK_REFUSED', input), ({ thread, broker }) => {
+      const next = transition(thread.state, { _tag: 'HandedBackToAva' })
+      if (next === null) throw new Error('Hand back was refused')
+      const saved = saveThread(db, now, thread, { state: next })
+      db.exec(`UPDATE approvals SET status = 'cancelled', resolved_at = ? WHERE thread_id = ? AND status = 'pending'`, now, thread.id)
+      addMessage(db, now, {
+        thread,
+        channel: thread.channel,
+        sender: 'system',
+        senderName: 'BrokerDesk',
+        body: `${broker.name} gave the chat back to Ava.`,
+      })
+      record(db, now, {
+        threadId: thread.id,
+        actor: broker.name,
+        event: 'HANDED_BACK',
+        detail: 'Ava is in charge again.',
+        before: thread.version,
+        after: saved.version,
+      })
+      return viewThread(db, saved)
+    })
+  })
+
+export const brokerReply = (input: {
+  readonly threadId: ThreadId
+  readonly expectedVersion: number
+  readonly brokerId: BrokerId
+  readonly body: string
+}) =>
+  command('brokerReply', (db, date) => {
+    const now = date.toISOString()
+    return Result.map(brokerInCharge(db, now, 'BROKER_REPLY_REFUSED', input), ({ thread, broker }) => {
+      const saved = saveThread(db, now, thread, {})
+      addMessage(db, now, {
+        thread,
+        channel: thread.channel,
+        sender: 'broker',
+        senderName: broker.name,
+        body: maskPii(input.body.trim()).text,
+      })
+      record(db, now, {
+        threadId: thread.id,
+        actor: broker.name,
+        event: 'BROKER_REPLY_SENT',
+        detail: `Sent by ${broker.name} (${broker.licence}).`,
+        before: thread.version,
+        after: saved.version,
+      })
+      return viewThread(db, saved)
+    })
+  })
+
+export const resolveApproval = (input: {
+  readonly approvalId: ApprovalId
+  readonly expectedVersion: number
+  readonly brokerId: BrokerId
+  readonly decision: 'approve' | 'reject'
+  readonly body: string
+}) =>
+  command(
+    'resolveApproval',
+    (
+      db,
+      date,
+    ): Result.Result<ThreadView, NotFound | UnknownBroker | AlreadyResolved | CustomerOptedOut | VersionConflict> => {
+      const now = date.toISOString()
+      const found = findBroker(input.brokerId)
+      if (Result.isFailure(found)) return Result.fail(found.failure)
+      const broker = found.success
+      const row = db.exec('SELECT * FROM approvals WHERE id = ?', input.approvalId)[0]
+      if (row === undefined) return Result.fail(new NotFound({ message: 'That draft does not exist.' }))
+      const approval: Approval = approvalFromRow(camelRow(row))
+      const owner = findThread(db, approval.threadId)
+      if (Result.isFailure(owner)) throw new Error(`Approval ${approval.id} has no chat`)
+      const thread = owner.success
+
+      if (thread.state._tag === 'OptedOut') return refuse(db, now, thread, broker.name, 'APPROVAL_REFUSED', optedOut())
+      if (approval.status !== 'pending') {
+        return refuse(db, now, thread, broker.name, 'APPROVAL_REFUSED',
+          new AlreadyResolved({ message: `This draft was already ${approval.status}. Nothing was sent again.` }))
+      }
+      const version = checkVersion(thread, input.expectedVersion)
+      if (Result.isFailure(version)) return refuse(db, now, thread, broker.name, 'APPROVAL_REFUSED', version.failure)
+
+      const next = transition(thread.state, { _tag: 'BrokerTookOver', brokerId: broker.id })
+      if (next === null) throw new Error('Approval could not assign a broker')
+      const approved = input.decision === 'approve'
+      const body = maskPii(input.body.trim() || approval.body).text
+      const changed = db.exec(
+        `UPDATE approvals SET status = ?, body = ?, resolved_by = ?, resolved_at = ?
+         WHERE id = ? AND status = 'pending' RETURNING id`,
+        approved ? 'approved' : 'rejected',
+        body,
+        broker.name,
+        now,
+        approval.id,
+      )
+      if (changed.length !== 1) throw new Error(`Approval ${approval.id} changed mid transaction`)
+      const saved = saveThread(db, now, thread, { state: next })
+      if (approved) {
+        addMessage(db, now, {
+          thread,
+          channel: approval.channel,
+          sender: 'broker',
+          senderName: broker.name,
+          body,
+          note: 'Drafted by Ava, approved by a licensed broker.',
+        })
+      } else {
+        addMessage(db, now, {
+          thread,
+          channel: approval.channel,
+          sender: 'system',
+          senderName: 'BrokerDesk',
+          body: `${broker.name} threw away the draft and is now in charge.`,
+        })
+      }
+      record(db, now, {
+        threadId: thread.id,
+        actor: broker.name,
+        event: approved ? 'DRAFT_APPROVED' : 'DRAFT_REJECTED',
+        detail: `${broker.name} (${broker.licence}) ${approved ? 'approved and sent' : 'rejected'} the draft.`,
+        before: thread.version,
+        after: saved.version,
+      })
+      return Result.succeed(viewThread(db, saved))
+    },
+  )
