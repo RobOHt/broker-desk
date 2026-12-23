@@ -33,7 +33,7 @@ const s = stylex.create({
   small: { marginBlock: 14, color: colors.muted },
 })
 
-type ThreadProcedure = 'getThread' | 'startScenario' | 'customerMessage' | 'takeOver' | 'handBack' | 'brokerReply' | 'resolveApproval'
+type ThreadProcedure = 'getThread' | 'startScenario' | 'customerMessage' | 'takeOver' | 'handBack' | 'brokerReply' | 'resolveApproval' | 'resolveRequest'
 
 const getThread = (threadId: ThreadId) => call('getThread', { threadId })
 
@@ -159,7 +159,12 @@ export function InboxPage(props: {
             </>
           )}
         </div>
-        {owner !== false && <SidePanel view={view} onActing={setActing} {...owner} />}
+        {owner !== false && <SidePanel
+            view={view}
+            onActing={setActing}
+            onRequest={(requestId, decision, detail) => void finish(call('resolveRequest', { requestId, brokerId: acting, decision, detail }))}
+            {...owner}
+          />}
       </div>
       <ErrorBar error={error} at={chatId} onClose={clearError} />
     </Shell>

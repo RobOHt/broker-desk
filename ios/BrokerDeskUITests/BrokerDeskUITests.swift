@@ -94,6 +94,60 @@ final class BrokerDeskUITests: XCTestCase {
         shot("customer-answered")
     }
 
+    private func containing(_ text: String) -> NSPredicate { NSPredicate(format: "label CONTAINS %@", text) }
+
+    /// The whole story: a new chat, a request, a broker's approval, the saved address, then deleting the chat.
+    @MainActor func testRequestIsApprovedSavedAndChatDeleted() throws {
+        let street = "\(Int.random(in: 100...999)) Elm Ave Toronto"
+        var app = try launch("BD_CUSTOMER")
+        func any(_ text: String) -> XCUIElement { app.descendants(matching: .any).matching(containing(text)).firstMatch }
+
+        if app.descendants(matching: .any)["composer"].firstMatch.waitForExistence(timeout: 10) { app.navigationBars.buttons.firstMatch.tap() }
+        let newChat = app.buttons["New chat"]
+        XCTAssert(newChat.waitForExistence(timeout: 10))
+        shot("chats")
+        checkConcentric(app)
+        newChat.tap()
+        let box = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssert(box.waitForExistence(timeout: 10))
+        box.tap()
+        box.typeText("I moved to \(street)")
+        app.buttons["Send"].tap()
+        let yes = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'YES '")).firstMatch
+        XCTAssert(yes.waitForExistence(timeout: 25))
+        shot("request-confirm")
+        yes.tap()
+        XCTAssert(any("Your request is in").waitForExistence(timeout: 20))
+
+        app = try launch("BD_BROKER")
+        XCTAssert(any("Request: Change the address").waitForExistence(timeout: 10))
+        shot("inbox-request")
+        any("Request: Change the address").tap()
+        let approve = app.buttons["Approve"]
+        XCTAssert(approve.waitForExistence(timeout: 10))
+        shot("request-card")
+        approve.tap()
+        XCTAssert(any("Address on file: \(street)").waitForExistence(timeout: 10))
+        shot("request-approved")
+
+        app = try launch("BD_CUSTOMER")
+        XCTAssert(app.buttons["My details"].waitForExistence(timeout: 10))
+        app.buttons["My details"].tap()
+        XCTAssert(any(street).waitForExistence(timeout: 10))
+        shot("my-details")
+        app.buttons["Done"].tap()
+        let row = app.cells.matching(containing(street)).firstMatch.exists ? app.cells.matching(containing(street)).firstMatch : any("I moved to \(street)")
+        XCTAssert(row.waitForExistence(timeout: 5))
+        row.swipeLeft()
+        app.buttons["Delete"].tap()
+        XCTAssert(app.buttons["Delete chat"].waitForExistence(timeout: 5))
+        shot("delete")
+        app.buttons["Delete chat"].tap()
+        XCTAssert(any("I moved to \(street)").waitForNonExistence(timeout: 10))
+        app.buttons["My details"].tap()
+        XCTAssert(any(street).waitForExistence(timeout: 10))
+    }
+
     /// Pictures of each screen with content under its bars.
     @MainActor func testScrolledScreens() throws {
         let app = try launch("BD_BROKER")
@@ -137,7 +191,7 @@ final class BrokerDeskUITests: XCTestCase {
         XCTAssert(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Hi Ana, are you safe?'")).firstMatch.waitForExistence(timeout: 8))
         shot("broker-replied")
         app.buttons["Details"].tap()
-        XCTAssert(app.staticTexts["History"].waitForExistence(timeout: 5) || app.staticTexts["HISTORY"].exists)
+        XCTAssert(app.staticTexts["On file"].waitForExistence(timeout: 5))
         shot("details")
         app.buttons["Done"].tap()
         app.buttons["Give back to Ava"].tap()

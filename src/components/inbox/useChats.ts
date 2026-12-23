@@ -23,6 +23,7 @@ export function useChats(options: {
   clearError: () => void
   connection: Connection
   show: (next: ThreadView, open?: boolean) => void
+  forget: (id: ThreadId) => void
   finish: (reply: Promise<ThreadReply>, open?: boolean) => Promise<boolean>
 } {
   const { chatId, onChat, getThread } = options
@@ -40,14 +41,28 @@ export function useChats(options: {
     }
     const { id, customerName, scenarioId, state, version, updatedAt, policy } = next.thread
     const lastMessage = next.messages.findLast((m) => m.sender !== 'system')?.body ?? null
-    const summary = { id, customerName, scenarioId, state, version, updatedAt, covers: policy.covers, lastMessage }
+    const title = next.messages.find((m) => m.sender === 'customer')?.body ?? null
+    const pendingRequest = next.record.requests.find((r) => r.threadId === id && r.status === 'pending')?.summary ?? null
+    const summary = { id, customerName, scenarioId, state, version, updatedAt, covers: policy.covers, lastMessage, title, pendingRequest }
     setThreads((list) => (list.some((t) => t.id === id) ? list.map((t) => (t.id === id ? summary : t)) : [summary, ...list]))
   }, [])
+
+  /** The chat was deleted, here or on another screen. */
+  const forget = useCallback((id: ThreadId) => {
+    setThreads((list) => list.filter((t) => t.id !== id))
+    if (current.current?.thread.id !== id) return
+    current.current = null
+    setView(null)
+    onChat(undefined, { replace: true })
+  }, [onChat])
 
   const connection = useLiveUpdates(({ threadId, version }) => {
     const now = current.current
     if (threadId === null || (now?.thread.id === threadId && version !== null && version <= now.thread.version)) return
-    void getThread(threadId as ThreadId).then((reply) => reply.ok && show(reply.data))
+    void getThread(threadId as ThreadId).then((reply) => {
+      if (reply.ok) show(reply.data)
+      else if (reply.tag === 'NotFound') forget(threadId as ThreadId)
+    })
   }, options.live, () => {
     options.reload?.()
     const open = current.current
@@ -100,5 +115,5 @@ export function useChats(options: {
     }
   }, [chatId, getThread, onChat, show])
 
-  return { threads, view, error, clearError: () => setError(null), connection, show, finish }
+  return { threads, view, error, clearError: () => setError(null), connection, show, finish, forget }
 }

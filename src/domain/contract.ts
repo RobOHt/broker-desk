@@ -47,6 +47,11 @@ export const contract = {
     }),
     output: ThreadView,
   },
+  resolveRequest: {
+    mutates: true,
+    input: Schema.Struct({ requestId: text(40), brokerId: BrokerId, decision: Schema.Literals(['approve', 'decline']), detail: optionalText(200) }),
+    output: ThreadView,
+  },
   listCalls: { mutates: false, input: Schema.Struct({}), output: Schema.Struct({ calls: Schema.Array(CallSummary) }) },
   getCall: { mutates: false, input: Schema.Struct({ callId: CallId }), output: CallDetail },
   scoreCall: {
@@ -95,12 +100,14 @@ export const isProcedure = (name: string): name is Procedure => Object.hasOwn(co
 export const officeContract = {
   getDesk: { mutates: false, input: Schema.Struct({}), output: DeskView },
   startChat: { mutates: true, input: Schema.Struct({}), output: ThreadView },
+  deleteChat: { mutates: true, input: Schema.Struct({ threadId: ThreadId }), output: DeskView },
   getThread: contract.getThread,
   customerMessage: contract.customerMessage,
   takeOver: contract.takeOver,
   handBack: contract.handBack,
   brokerReply: contract.brokerReply,
   resolveApproval: contract.resolveApproval,
+  resolveRequest: contract.resolveRequest,
 } as const
 export type OfficeProcedure = keyof typeof officeContract
 export type OfficeInput<P extends OfficeProcedure> = (typeof officeContract)[P]['input']['Type']

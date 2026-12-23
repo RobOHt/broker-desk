@@ -1,0 +1,98 @@
+import { Schema } from 'effect'
+import { ServiceRequest, type CustomerRecord, type ProfileField, type RequestState, type ThreadId } from './model'
+import type { SqlExecutor } from './sql'
+
+/* What the brokerage has on file, and the requests that change it. All of it runs inside a caller's transaction. */
+
+const requestFromRow = Schema.decodeUnknownSync(ServiceRequest)
+
+/** Signed-in customers have one profile for all their chats. An example chat has its own. */
+export function customerKey(db: SqlExecutor, threadId: string): string {
+  const customer = db.exec('SELECT customer_id FROM threads WHERE id = ?', threadId)[0]?.customer_id
+  return typeof customer === 'string' ? customer : threadId
+}
+
+const LABELS = {
+  address: 'Address',
+  contact: 'Phone or email',
+  vehicles: 'Cars',
+  drivers: 'Other drivers',
+  payment: 'Payments',
+  policy: 'Policy',
+} as const
+type Field = keyof typeof LABELS
+
+/** Which part of the profile a request changes, and how. Lists have one item per line. */
+const EFFECTS: Readonly<Record<string, { readonly field: Field; readonly how: 'replace' | 'add' | 'remove' }>> = {
+  'Change the address': { field: 'address', how: 'replace' },
+  'Add a car': { field: 'vehicles', how: 'add' },
+  'Add a driver': { field: 'drivers', how: 'add' },
+  'Remove a driver': { field: 'drivers', how: 'remove' },
+  'Change the payment date or method': { field: 'payment', how: 'replace' },
+  'Update contact details': { field: 'contact', how: 'replace' },
+  'Ask a broker about cancelling': { field: 'policy', how: 'replace' },
+}
+
+export function readRecord(db: SqlExecutor, key: string, covers: string): CustomerRecord {
+  const saved = new Map(db.exec('SELECT field, value, updated_at FROM profile WHERE customer_key = ?', key).map((row) => [String(row.field), row]))
+  const starting: Partial<Record<Field, string>> = { vehicles: covers, policy: 'Active' }
+  const profile = (Object.keys(LABELS) as Array<Field>).map((field): ProfileField => {
+    const row = saved.get(field)
+    return {
+      field,
+      label: LABELS[field],
+      value: row === undefined ? (starting[field] ?? '') : String(row.value),
+      updatedAt: row === undefined ? null : String(row.updated_at),
+    }
+  })
+  const requests = db
+    .exec(
+      `SELECT id, thread_id AS threadId, summary, detail, status, resolved_by AS resolvedBy, created_at AS createdAt, resolved_at AS resolvedAt
+       FROM requests WHERE customer_key = ? ORDER BY seq DESC LIMIT 50`,
+      key,
+    )
+    .map((row) => requestFromRow(row))
+  return { profile, requests }
+}
+
+export function fileRequest(db: SqlExecutor, now: string, threadId: ThreadId, request: Extract<RequestState, { _tag: 'Filed' }>): void {
+  db.exec(
+    `INSERT INTO requests (id, thread_id, customer_key, summary, detail, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+    request.ticketId,
+    threadId,
+    customerKey(db, threadId),
+    request.summary,
+    request.detail ?? '',
+    now,
+  )
+}
+
+/** Writes the approved change and says what is on file now. */
+export function applyToProfile(db: SqlExecutor, now: string, key: string, summary: string, detail: string, covers: string): string {
+  const effect = EFFECTS[summary]
+  if (effect === undefined) return ''
+  const before = readRecord(db, key, covers).profile.find((f) => f.field === effect.field)?.value ?? ''
+  const lines = before.split('\n').filter((line) => line !== '')
+  const wanted = detail.toLowerCase()
+  const value =
+    effect.how === 'replace'
+      ? effect.field === 'policy' ? `Cancellation approved: ${detail}` : detail
+      : effect.how === 'add'
+        ? [...lines.filter((line) => line.toLowerCase() !== wanted), detail].join('\n')
+        : lines.filter((line) => !line.toLowerCase().includes(wanted) && !wanted.includes(line.toLowerCase())).join('\n')
+  db.exec(
+    `INSERT INTO profile (customer_key, field, value, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT (customer_key, field) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    key,
+    effect.field,
+    value,
+    now,
+  )
+  return `${LABELS[effect.field]} on file: ${value === '' ? 'none' : value.replaceAll('\n', ', ')}.`
+}
+
+export function summaryExtras(db: SqlExecutor, threadId: string): { title: string | null; pendingRequest: string | null } {
+  const title = db.exec(`SELECT body FROM messages WHERE thread_id = ? AND sender = 'customer' ORDER BY seq LIMIT 1`, threadId)[0]?.body
+  const pending = db.exec(`SELECT summary FROM requests WHERE thread_id = ? AND status = 'pending' ORDER BY seq DESC LIMIT 1`, threadId)[0]?.summary
+  return { title: typeof title === 'string' ? title : null, pendingRequest: typeof pending === 'string' ? pending : null }
+}

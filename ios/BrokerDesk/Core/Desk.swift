@@ -10,6 +10,8 @@ final class Desk {
     private(set) var citations: [Citation] = []
     private(set) var threads: [String: ThreadSummary] = [:]
     private(set) var open: [String: ThreadView] = [:]
+    /// The customer's own details and requests. Nil for brokers.
+    private(set) var record: CustomerRecord?
     private(set) var isLive = false
     /// Shown once, then cleared.
     var problem: String?
@@ -21,7 +23,7 @@ final class Desk {
         self.onSignedOut = onSignedOut
     }
 
-    var newestThread: ThreadSummary? { threads.values.max { $0.updatedAt < $1.updatedAt } }
+    var newestFirst: [ThreadSummary] { threads.values.sorted { $0.updatedAt > $1.updatedAt } }
 
     // MARK: Loading
 
@@ -51,17 +53,29 @@ final class Desk {
 
     func reload() async {
         guard let desk: DeskView = await attempt(quietly: me != nil, { () async throws(ServerError) in try await self.server.call("getDesk") }) else { return }
-        me = desk.me
-        brokers = desk.brokers
-        citations = desk.citations
-        var next = Dictionary(uniqueKeysWithValues: desk.threads.map { ($0.id, $0) })
-        for (id, known) in threads where (next[id]?.version ?? .max) < known.version { next[id] = known }
-        threads = next
+        take(desk)
         for id in open.keys { await load(id) }
     }
 
+    private func take(_ desk: DeskView) {
+        me = desk.me
+        brokers = desk.brokers
+        citations = desk.citations
+        record = desk.record
+        var next = Dictionary(uniqueKeysWithValues: desk.threads.map { ($0.id, $0) })
+        for (id, known) in threads where (next[id]?.version ?? .max) < known.version { next[id] = known }
+        threads = next
+        for id in open.keys where threads[id] == nil { open[id] = nil }
+    }
+
     func load(_ id: String) async {
-        guard let view: ThreadView = await attempt(quietly: true, { () async throws(ServerError) in try await self.server.call("getThread", ["threadId": id]) }) else { return }
+        let view: ThreadView
+        do throws(ServerError) { view = try await server.call("getThread", ["threadId": id]) } catch {
+            // The customer deleted it, here or on another device.
+            if error.tag == "NotFound" { forget(id) }
+            if error.tag == "SignedOut" { fail(error) }
+            return
+        }
         show(view)
         // Someone who signed in later has no name here yet.
         if case .broker(let broker) = view.thread.state, !brokers.contains(where: { $0.id == broker }),
@@ -75,6 +89,12 @@ final class Desk {
         if let known = open[id], known.thread.version > view.thread.version { return }
         open[id] = view
         threads[id] = view.summary
+        if me?.role == .customer { record = view.record }
+    }
+
+    private func forget(_ id: String) {
+        open[id] = nil
+        threads[id] = nil
     }
 
     /// Live updates can get lost. While Ava is busy, look again now and then.
@@ -110,7 +130,35 @@ final class Desk {
             thread: thread.id)
     }
 
-    func startNewChat() async { await perform("startChat", [:], thread: nil) }
+    /// The new chat's id, or nil when it could not be opened.
+    func startNewChat() async -> String? {
+        do throws(ServerError) {
+            let view: ThreadView = try await server.call("startChat")
+            show(view)
+            return view.thread.id
+        } catch {
+            fail(error)
+            return nil
+        }
+    }
+
+    func deleteChat(_ id: String) async {
+        do throws(ServerError) {
+            let desk: DeskView = try await server.call("deleteChat", ["threadId": id])
+            forget(id)
+            take(desk)
+        } catch {
+            if error.tag == "NotFound" { forget(id) } else { fail(error) }
+        }
+    }
+
+    func resolve(_ request: ServiceRequest, approve: Bool, detail: String) async {
+        guard let me else { return }
+        await perform(
+            "resolveRequest",
+            ["requestId": request.id, "brokerId": me.id, "decision": approve ? "approve" : "decline", "detail": detail],
+            thread: request.threadId)
+    }
 
     private func act(_ name: String, on thread: Thread, _ extra: [String: Any] = [:], versioned: Bool = true) async -> Bool {
         guard let me else { return false }

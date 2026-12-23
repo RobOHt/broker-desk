@@ -28,6 +28,30 @@ export const SCHEMA: ReadonlyArray<string> = [
     licence TEXT NOT NULL,
     role TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS requests (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    thread_id TEXT NOT NULL,
+    customer_key TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    status TEXT NOT NULL,
+    resolved_by TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_requests_customer ON requests(customer_key, seq)`,
+  `CREATE INDEX IF NOT EXISTS idx_requests_thread ON requests(thread_id, status)`,
+  `CREATE TABLE IF NOT EXISTS profile (
+    customer_key TEXT NOT NULL,
+    field TEXT NOT NULL,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (customer_key, field)
+  )`,
+  // Counted per person, so deleting a chat does not give a new allowance.
+  `CREATE TABLE IF NOT EXISTS ai_turns (who TEXT NOT NULL, at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS idx_ai_turns ON ai_turns(who, at)`,
   `CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY,
     customer_name TEXT NOT NULL,

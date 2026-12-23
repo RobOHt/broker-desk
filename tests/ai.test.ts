@@ -1,6 +1,6 @@
 import * as fc from 'fast-check'
 import { describe, expect, test, vi } from 'vitest'
-import { AI_ACTIONS, buildPrompt, parseChoice, problemWith } from '../src/domain/ava-ai'
+import { AI_ACTIONS, buildPrompt, groundedDetail, parseChoice, problemWith } from '../src/domain/ava-ai'
 import { CHANGE_SUMMARIES } from '../src/domain/decide'
 import * as Desk from '../src/domain/desk'
 import { SAM } from '../src/domain/chats'
@@ -23,10 +23,26 @@ describe('what the AI may decide', () => {
     expect((await desk.read(chat)).messages.at(-1)).toMatchObject({ body: 'Oh no, poor couch!', note: 'Written by Test AI' })
   })
 
+  test('without the detail it can only ask for it', async () => {
+    const desk = makeDesk({ ai: true })
+    const chat = await desk.run(desk.customer(await desk.openChat(), 'I moved'))
+    await desk.aiSays({ action: 'start_change', change: 'Change the address', detail: '99 Made Up Road, Ottawa', reply: 'Congrats!' })
+    const after = await desk.read(chat)
+    expect(after.thread.request).toEqual({ _tag: 'NeedsDetail', summary: 'Change the address' })
+    expect(after.drafts.at(-1)?.body).toBe('Congrats! What’s the new address, with the city and postal code?')
+  })
+
+  test('a detail counts only if the customer wrote it', () => {
+    expect(groundedDetail('12 King St W, Toronto', 'hey i moved to 12 king st w toronto last week')).toBe('12 King St W, Toronto')
+    expect(groundedDetail('12 King St W, Toronto, ON', 'i moved to 12 king st w toronto')).toBeNull()
+    expect(groundedDetail('new phone number 416 555 0199', 'it is 416 555 0199 now')).not.toBeNull()
+    expect(groundedDetail('  ', 'x')).toBeNull()
+  })
+
   test('a change still needs the YES code, made by the system', async () => {
     const desk = makeDesk({ ai: true })
     const chat = await desk.run(desk.customer(await desk.openChat(), 'we traded the Civic for a RAV4'))
-    await desk.aiSays({ action: 'start_change', change: 'Add a car', reply: 'Nice ride!' })
+    await desk.aiSays({ action: 'start_change', change: 'Add a car', detail: 'RAV4', reply: 'Nice ride!' })
     const after = await desk.read(chat)
     const { request } = after.thread
     if (request._tag !== 'AwaitingCode') throw new Error('No code was made')
@@ -80,7 +96,7 @@ describe('when the AI is late, down or interrupted', () => {
       expect((await desk.run(Desk.settleDrafts)).changed).toEqual([chat.thread.id])
     }
     const waiting = await desk.read(chat)
-    expect(waiting.thread.request._tag).toBe('AwaitingCode')
+    expect(waiting.thread.request._tag).toBe('NeedsDetail')
     await desk.finishTyping()
     expect((await desk.read(chat)).messages.at(-1)).toMatchObject({ sender: 'ava', note: 'Scripted backup reply' })
   })
@@ -192,8 +208,8 @@ describe('the second check on its words', () => {
 
 test('the AI never sees a code or a private number', async () => {
   const desk = makeDesk({ ai: true })
-  let chat = await desk.run(desk.customer(await desk.openChat(), 'I moved'))
-  await desk.aiSays({ action: 'start_change', change: 'Change the address', reply: 'Congrats!' })
+  let chat = await desk.run(desk.customer(await desk.openChat(), 'I moved to 5 Elm Ave'))
+  await desk.aiSays({ action: 'start_change', change: 'Change the address', detail: '5 Elm Ave', reply: 'Congrats!' })
   await desk.finishTyping()
   chat = await desk.run(desk.customer(await desk.read(chat), 'my licence is L4821-95310-00426'))
   await desk.finishTyping()

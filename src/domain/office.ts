@@ -2,8 +2,9 @@ import { Clock, Effect, Result, Schema } from 'effect'
 import { CHATS, type ChatTemplate } from './chats'
 import { officeContract, type OfficeInput, type OfficeOutput, type OfficeProcedure } from './contract'
 import * as Desk from './desk'
-import { NotAllowed, NotFound, SignedOut, type DeskError } from './errors'
+import { LimitReached, NotAllowed, NotFound, SignedOut, type DeskError } from './errors'
 import { BrokerId, Person, type DeskView, type Role, type ThreadId, type ThreadView } from './model'
+import { readRecord } from './records'
 import { migrate, SqlDb, type SqlExecutor } from './sql'
 
 /* ------------------------------------------------------------------ *
@@ -136,19 +137,21 @@ export function forCustomer(view: ThreadView): ThreadView {
     drafts: view.drafts.filter((d) => d.status === 'thinking' || d.status === 'typing').map((d) => ({ ...d, body: '', source: null })),
     approvals: [],
     events: [],
+    record: view.record,
   }
 }
 
 const deskFor = (db: SqlExecutor, me: Person): DeskView => ({
   me,
+  record: me.role === 'customer' ? readRecord(db, me.id, newChatFor(me.name).policy.covers) : null,
   ...(me.role === 'broker'
     ? // A chat shows up once the customer has asked something.
       Desk.viewWorkspace(db, `customer_id IS NOT NULL AND EXISTS (SELECT 1 FROM messages WHERE thread_id = threads.id AND sender = 'customer')`)
     : Desk.viewWorkspace(db, 'customer_id = ?', me.id)),
 })
 
-const BROKERS_ONLY: ReadonlySet<OfficeProcedure> = new Set(['takeOver', 'handBack', 'brokerReply', 'resolveApproval'])
-const CUSTOMERS_ONLY: ReadonlySet<OfficeProcedure> = new Set(['customerMessage', 'startChat'])
+const BROKERS_ONLY: ReadonlySet<OfficeProcedure> = new Set(['takeOver', 'handBack', 'brokerReply', 'resolveApproval', 'resolveRequest'])
+const CUSTOMERS_ONLY: ReadonlySet<OfficeProcedure> = new Set(['customerMessage', 'startChat', 'deleteChat'])
 
 type Handlers = { readonly [P in OfficeProcedure]: (input: OfficeInput<P>) => Effect.Effect<OfficeOutput<P>, DeskError, SqlDb> }
 
@@ -176,23 +179,37 @@ export function officeCall<P extends OfficeProcedure>(me: Person | null, name: P
     handBack: (i) => Desk.handBack({ ...i, ...asMe }),
     brokerReply: (i) => Desk.brokerReply({ ...i, ...asMe }),
     resolveApproval: (i) => Desk.resolveApproval({ ...i, ...asMe }),
+    resolveRequest: (i) => Desk.resolveRequest({ ...i, ...asMe }),
+    deleteChat: (i) => Effect.andThen(myChat(i.threadId), deleteChat(me, i.threadId)),
   }
   return handlers[name](input)
 }
 
-/** STOP is final for a chat. Only the customer can open a new one afterwards. */
+export const MAX_CHATS = 30
+
+/** Opens a new chat, or returns the one that is still empty, so pressing twice does not leave blanks behind. */
 const startChat = (me: { readonly id: string; readonly name: string; readonly role: Role }) =>
   Effect.gen(function* () {
     const db = yield* SqlDb
     const now = new Date(yield* Clock.currentTimeMillis)
     const id = yield* Effect.fromResult(
-      db.transaction((): Result.Result<ThreadId, NotAllowed> => {
-        const newest = Desk.viewWorkspace(db, 'customer_id = ?', me.id).threads[0]
-        if (newest !== undefined && newest.state._tag !== 'OptedOut') return Result.fail(new NotAllowed({ message: 'You already have an open chat.' }))
+      db.transaction((): Result.Result<ThreadId, LimitReached> => {
+        const mine = Desk.viewWorkspace(db, 'customer_id = ?', me.id).threads
+        const empty = mine.find((t) => t.title === null && t.state._tag === 'AvaHandling')
+        if (empty !== undefined) return Result.succeed(empty.id)
+        if (mine.length >= MAX_CHATS) return Result.fail(new LimitReached({ message: `You can keep ${MAX_CHATS} chats. Delete one first.` }))
         return Result.succeed(Desk.openChat(db, now, newChatFor(me.name), null, me.id).id)
       }),
     )
     return yield* Desk.getThread({ threadId: id })
+  })
+
+const deleteChat = (me: Person, threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const db = yield* SqlDb
+    const now = new Date(yield* Clock.currentTimeMillis).toISOString()
+    db.transaction(() => Desk.eraseThread(db, now, threadId, me.name))
+    return deskFor(db, me)
   })
 
 export const isOfficeProcedure = (name: string): name is OfficeProcedure => Object.hasOwn(officeContract, name)

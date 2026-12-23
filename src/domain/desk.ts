@@ -1,5 +1,5 @@
 import { Clock, Context, Effect, Result, Schema } from 'effect'
-import { buildPrompt, type AiChoice, type AiPrompt } from './ava-ai'
+import { buildPrompt, groundedDetail, type AiChoice, type AiPrompt } from './ava-ai'
 import { BROKERS, STARTING_CHATS, templateById, type ChatTemplate } from './chats'
 import { EDWARD_CITATIONS } from './edward-citations'
 import { aiMayHelp, avaMaySend, decideFromAi, decideInbound, transition, type DecideContext, type Decision } from './decide'
@@ -32,6 +32,7 @@ import {
   type WorkspaceView,
 } from './model'
 import { maskPii } from './privacy'
+import { applyToProfile, customerKey, fileRequest, readRecord, summaryExtras } from './records'
 import { SCENARIOS } from './scenarios'
 import { migrate, SqlDb, type SqlExecutor, type SqlRow } from './sql'
 
@@ -236,6 +237,7 @@ function viewThread(db: SqlExecutor, thread: Thread): ThreadView {
     drafts: rows('drafts', 50).map((r) => draftFromRow(r)),
     approvals: rows('approvals', 50).map((r) => approvalFromRow(r)),
     events: rows('audit_events', 100).map((r) => eventFromRow(r)),
+    record: readRecord(db, customerKey(db, thread.id), thread.policy.covers),
   }
 }
 
@@ -329,6 +331,7 @@ export function viewWorkspace(db: SqlExecutor, where = '1 = 1', ...params: Reado
         version: t.version,
         updatedAt: t.updatedAt,
         lastMessage: typeof row.last_message === 'string' ? row.last_message : null,
+        ...summaryExtras(db, t.id),
       }
     }),
   }
@@ -383,8 +386,9 @@ export const customerMessage = (input: {
     const thread = found.success
     const count = Number(db.exec('SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?', thread.id)[0]?.n ?? 0)
     // Example chats are small. A signed-in customer keeps one chat for longer.
-    const signedIn = db.exec('SELECT customer_id FROM threads WHERE id = ?', thread.id)[0]?.customer_id !== null
-    if (count >= (signedIn ? 5 : 1) * MAX_MESSAGES_PER_THREAD) return Result.fail(new LimitReached({ message: 'This chat is full. Start a new one.' }))
+    const customer = db.exec('SELECT customer_id FROM threads WHERE id = ?', thread.id)[0]?.customer_id
+    const person = typeof customer === 'string' ? customer : 'visitor'
+    if (count >= (person === 'visitor' ? 1 : 5) * MAX_MESSAGES_PER_THREAD) return Result.fail(new LimitReached({ message: 'This chat is full. Start a new one.' }))
 
     // Mask first. Nothing below ever sees the real number.
     const masked = maskPii(input.body.trim())
@@ -431,7 +435,7 @@ export const customerMessage = (input: {
         break
       }
       case 'AvaReplies': {
-        if (aiEnabled && thread.scenarioId === null && aiMayHelp(decision) && aiTurnsToday(db, date, signedIn ? thread.id : null) < AI_TURNS_PER_DAY) {
+        if (aiEnabled && thread.scenarioId === null && aiMayHelp(decision) && aiTurnsToday(db, date, person) < AI_TURNS_PER_DAY) {
           say(null)
           const saved = saveThread(db, now, thread, {})
           // Two messages in a row get one answer that covers both.
@@ -448,11 +452,13 @@ export const customerMessage = (input: {
             now,
             masked.text,
           )
-          log(AI_ASKED, 'Ava is reading the message.', saved)
+          db.exec('INSERT INTO ai_turns (who, at) VALUES (?, ?)', person, now)
+          log('AVA_ASKED_AI', 'Ava is reading the message.', saved)
           break
         }
         say(decision.note)
         const saved = saveThread(db, now, thread, { request: decision.request })
+        if (decision.event === 'REQUEST_FILED' && decision.request._tag === 'Filed') fileRequest(db, now, thread.id, decision.request)
         rebaseDrafts(db, saved)
         db.exec(
           `INSERT INTO drafts (id, thread_id, channel, body, base_version, status, due_at, created_at)
@@ -472,12 +478,10 @@ export const customerMessage = (input: {
     return Result.map(findThread(db, thread.id), (t) => viewThread(db, t))
   })
 
-const AI_ASKED = 'AVA_ASKED_AI'
-
-/** Per signed-in customer, or for a visitor's whole private copy. */
-function aiTurnsToday(db: SqlExecutor, date: Date, thread: ThreadId | null): number {
+function aiTurnsToday(db: SqlExecutor, date: Date, person: string): number {
   const since = new Date(date.getTime() - 24 * 60 * 60 * 1000).toISOString()
-  return Number(db.exec('SELECT COUNT(*) AS n FROM audit_events WHERE event = ? AND created_at > ? AND (? IS NULL OR thread_id = ?)', AI_ASKED, since, thread, thread)[0]?.n ?? 0)
+  db.exec('DELETE FROM ai_turns WHERE at <= ?', since)
+  return Number(db.exec('SELECT COUNT(*) AS n FROM ai_turns WHERE who = ?', person)[0]?.n ?? 0)
 }
 
 function decideContext(db: SqlExecutor, now: Date, thread: Pick<Thread, 'id'>): DecideContext {
@@ -511,13 +515,20 @@ function handOff(db: SqlExecutor, now: string, thread: Thread, channel: Channel,
   })
 }
 
+/** The AI hears about the cars really on file, not only the first one. */
+function promptFor(db: SqlExecutor, thread: Thread): AiPrompt {
+  const view = viewThread(db, thread)
+  const cars = view.record.profile.find((f) => f.field === 'vehicles')?.value.replaceAll('\n', ', ')
+  return buildPrompt({ ...thread, policy: { ...thread.policy, covers: cars || thread.policy.covers } }, view.messages)
+}
+
 /** Messages waiting for the AI, with exactly what it will be shown. Numbers are already hidden. */
 export const pendingTurns = Effect.gen(function* () {
   const db = yield* SqlDb
   return db.exec(`SELECT id, thread_id FROM drafts WHERE status = 'thinking' ORDER BY seq`).flatMap((row): Array<{ draftId: string; prompt: AiPrompt }> => {
     const found = findThread(db, String(row.thread_id))
     if (Result.isFailure(found) || found.success.state._tag !== 'AvaHandling') return []
-    return [{ draftId: String(row.id), prompt: buildPrompt(found.success, viewThread(db, found.success).messages) }]
+    return [{ draftId: String(row.id), prompt: promptFor(db, found.success) }]
   })
 }).pipe(Effect.withSpan('Desk.pendingTurns'))
 
@@ -552,7 +563,10 @@ function settleTurn(db: SqlExecutor, date: Date, draftId: string, answer: AiAnsw
 
   const text = String(row.inbound)
   const context = decideContext(db, date, thread)
-  const fromAi = answer.ok ? decideFromAi(thread, { text, channel: draft.channel }, answer.choice, context) : null
+  const theirWords = db.exec(`SELECT body FROM messages WHERE thread_id = ? AND sender = 'customer' ORDER BY seq DESC LIMIT 6`, thread.id).map((m) => m.body).join('\n')
+  const fromAi = answer.ok
+    ? decideFromAi(thread, { text, channel: draft.channel }, { ...answer.choice, detail: groundedDetail(answer.choice.detail, theirWords) }, context)
+    : null
   const decision = fromAi ?? decideInbound(thread, { text, pii: [], channel: draft.channel }, context)
   const source = answer.ok ? `Written by ${answer.model}` : 'Scripted backup reply'
   record(db, now, {
@@ -881,3 +895,64 @@ export const resolveApproval = (input: {
       return Result.succeed(viewThread(db, saved))
     },
   )
+
+/**
+ * A broker decides on a request. Approving it is the only thing that writes to the
+ * customer's profile, and both happen in one transaction.
+ */
+export const resolveRequest = (input: {
+  readonly requestId: string
+  readonly brokerId: BrokerId
+  readonly decision: 'approve' | 'decline'
+  /** The broker may correct it. Empty keeps what the customer wrote. */
+  readonly detail: string
+}) =>
+  command('resolveRequest', (db, date): Result.Result<ThreadView, NotFound | UnknownBroker | AlreadyResolved> => {
+    const now = date.toISOString()
+    const found = findBroker(db, input.brokerId)
+    if (Result.isFailure(found)) return Result.fail(found.failure)
+    const broker = found.success
+    const row = db.exec('SELECT * FROM requests WHERE id = ?', input.requestId)[0]
+    if (row === undefined) return Result.fail(new NotFound({ message: 'That request does not exist.' }))
+    const owner = findThread(db, String(row.thread_id))
+    if (Result.isFailure(owner)) throw new Error(`Request ${input.requestId} has no chat`)
+    const thread = owner.success
+    if (row.status !== 'pending') {
+      return refuse(db, now, thread, broker.name, 'REQUEST_REFUSED', new AlreadyResolved({ message: `This request was already ${String(row.status)}.` }))
+    }
+
+    const approved = input.decision === 'approve'
+    const detail = maskPii(input.detail.trim() || String(row.detail)).text
+    const status = approved ? ('approved' as const) : ('declined' as const)
+    db.exec('UPDATE requests SET status = ?, detail = ?, resolved_by = ?, resolved_at = ? WHERE id = ?', status, detail, broker.name, now, input.requestId)
+    const change = approved ? applyToProfile(db, now, String(row.customer_key), String(row.summary), detail, thread.policy.covers) : null
+    const { request } = thread
+    const saved = saveThread(db, now, thread, request._tag === 'Filed' && request.ticketId === input.requestId ? { request: { ...request, status, detail } } : {})
+    rebaseDrafts(db, saved)
+    // STOP means no messages at all, so the profile changes quietly.
+    if (thread.state._tag !== 'OptedOut') {
+      addMessage(db, now, {
+        thread,
+        channel: thread.channel,
+        sender: 'system',
+        senderName: 'BrokerDesk',
+        body: approved ? `${broker.name} approved request ${input.requestId}. ${change ?? ''}`.trim() : `${broker.name} did not approve request ${input.requestId}. Nothing was changed.`,
+      })
+    }
+    record(db, now, {
+      threadId: thread.id,
+      actor: broker.name,
+      event: approved ? 'REQUEST_APPROVED' : 'REQUEST_DECLINED',
+      detail: `${input.requestId}: ${String(row.summary)}. ${approved ? 'Saved to the customer’s profile.' : 'Nothing was changed.'}`,
+      before: thread.version,
+      after: saved.version,
+    })
+    return Result.succeed(viewThread(db, saved))
+  })
+
+/** Really deletes the chat: messages, drafts and requests. The log keeps that it happened, without any text from it. */
+export function eraseThread(db: SqlExecutor, now: string, id: ThreadId, actor: string): void {
+  for (const table of ['messages', 'drafts', 'approvals', 'requests']) db.exec(`DELETE FROM ${table} WHERE thread_id = ?`, id)
+  db.exec('DELETE FROM threads WHERE id = ?', id)
+  record(db, now, { threadId: id, actor, event: 'CHAT_DELETED', detail: 'The customer deleted this chat.' })
+}

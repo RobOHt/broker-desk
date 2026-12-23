@@ -53,12 +53,36 @@ struct ChangeRequest: Codable, Equatable, Sendable {
 
     var text: String? {
         switch tag {
+        case "NeedsDetail": "\(summary ?? ""): waiting for the details"
         case "NeedsLicence": "\(summary ?? ""): waiting for the licence number"
         case "AwaitingCode": "\(summary ?? ""): waiting for the customer to confirm"
         case "Filed": "\(summary ?? ""): sent, number \(ticketId ?? "")"
         default: nil
         }
     }
+}
+
+/// A request the customer confirmed. Nothing changes until a broker approves it.
+struct ServiceRequest: Codable, Identifiable, Equatable, Sendable {
+    enum Status: String, Codable, Sendable { case pending, approved, declined }
+    let id: String
+    let threadId: String
+    let summary: String
+    let detail: String
+    let status: Status
+    let resolvedBy: String?
+}
+
+/// What the brokerage has on file. Only approved requests change it.
+struct CustomerRecord: Codable, Sendable {
+    struct Field: Codable, Identifiable, Sendable {
+        let field: String
+        let label: String
+        let value: String
+        var id: String { field }
+    }
+    let profile: [Field]
+    let requests: [ServiceRequest]
 }
 
 struct Coverage: Codable, Identifiable, Sendable {
@@ -148,6 +172,12 @@ struct ThreadSummary: Codable, Identifiable, Sendable {
     let version: Int
     let updatedAt: String
     let lastMessage: String?
+    /// The first thing the customer asked.
+    let title: String?
+    /// A request a broker still has to decide on.
+    let pendingRequest: String?
+
+    var needsAttention: Bool { state.needsBroker || pendingRequest != nil }
 }
 
 struct ThreadView: Codable, Sendable {
@@ -156,12 +186,16 @@ struct ThreadView: Codable, Sendable {
     let drafts: [Draft]
     let approvals: [Approval]
     let events: [AuditEvent]
+    let record: CustomerRecord
+
+    var pendingRequests: [ServiceRequest] { record.requests.filter { $0.threadId == thread.id && $0.status == .pending } }
 
     var summary: ThreadSummary {
         ThreadSummary(
             id: thread.id, customerName: thread.customerName, covers: thread.policy.covers, state: thread.state,
             version: thread.version, updatedAt: thread.updatedAt,
-            lastMessage: messages.last { $0.sender != .system }?.body)
+            lastMessage: messages.last { $0.sender != .system }?.body,
+            title: messages.first { $0.sender == .customer }?.body, pendingRequest: pendingRequests.first?.summary)
     }
 
     var isAvaBusy: Bool { drafts.contains { $0.status == .thinking || $0.status == .typing } }
@@ -172,6 +206,7 @@ struct DeskView: Codable, Sendable {
     let brokers: [Broker]
     let threads: [ThreadSummary]
     let citations: [Citation]
+    let record: CustomerRecord?
 }
 
 extension Date {

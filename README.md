@@ -61,6 +61,20 @@ The AI understands and words things. It does not decide who may speak, and it ca
 4. The draft still goes through the same check at send time. Taking over while she is thinking blocks her too.
 5. After 8 seconds without an answer, the script replies. The history says who wrote each reply and why.
 
+### Requests that really change something
+
+"I moved" is not enough to change an address, so nothing is changed on a chat message alone:
+
+1. Ava works out what the customer wants and asks for the missing detail, such as the new address. A detail from the AI is used only if every word of it was written by the customer, so it can't invent or complete an address.
+2. The customer confirms with a YES code. The request is saved and shows up in every broker's inbox.
+3. A broker approves it (and may correct it) or declines it. **Approving is the only thing that writes to the customer's profile**, in the same transaction. The customer sees the result in the chat and under "On file".
+
+The profile lives in BrokerDesk. Nothing is sent to an insurance company.
+
+### Chats
+
+A signed-in customer can have up to 30 chats, saved to their account. Deleting one removes its messages, drafts and requests for everyone. The log keeps only that a chat was deleted. The profile stays.
+
 ### Signing in
 
 Google sign-in is the only way in (OpenID Connect with PKCE). We ask for a name and an id, not an email.
@@ -149,7 +163,7 @@ There is a `Dockerfile` too. It has not been tested since the rewrite.
 
 SwiftUI, iOS 26 and later, iPhone and iPad, no outside libraries. Open `ios/BrokerDesk.xcodeproj` and press Run. It talks to the live site.
 
-- **Customers** get one chat with Ava. **Brokers** get an inbox, with people who are waiting on top, and can take over from the list or the chat.
+- **Customers** get their own list of chats with Ava, and can see what is on file. **Brokers** get an inbox, with people who are waiting on top, and can take over from the list or the chat.
 - **Same rules.** The app only shows and asks. The server decides, exactly as for the website.
 - **Sign-in** uses Google's page in the system browser. It comes back with a code that works once, for two minutes, and only together with a secret the app made. The session is kept in the Keychain.
 - **Bottom bar.** The customer search is the system's own field. The message box follows the same rule: its round ends are centered 52 pt from the sides and the bottom, so it follows the screen's corners. A test measures it.
@@ -162,9 +176,10 @@ No push notifications yet, so brokers see new chats only while the app is open.
 
 - **Anyone can sign in as a broker** and read the customers' chats. That is on purpose, so people can try both sides, and the page says so. A real version needs an approved list of brokers and licence checks.
 - In the examples, anyone can act as any broker inside their own copy.
-- One shared office for everyone. There are no separate brokerages, and no way to delete a single chat.
+- One shared office for everyone. There are no separate brokerages.
 - One person can still create many copies by clearing cookies. Requests are limited to 600 a minute per network.
 - Messages in the open chats go to OpenRouter and an AI provider. The request only allows providers that do not collect the data, but this is a demo, so don't type anything private.
+- Approved changes are saved in BrokerDesk only. There is no connection to an insurer or a broker management system.
 - No real text messages. The channels are labels.
 - Only Ontario driver's licence and payment card formats are hidden.
 - The page loads its data in the browser, not on the server.

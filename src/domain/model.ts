@@ -35,13 +35,23 @@ export type ThreadState = typeof ThreadState.Type
 export const RequestState = Schema.TaggedUnion({
   NoRequest: {},
   NeedsLicence: { summary: Schema.String },
+  /* Ava asked what exactly should change, for example the new address. */
+  NeedsDetail: { summary: Schema.String },
   AwaitingCode: {
     summary: Schema.String,
+    detail: Schema.optional(Schema.String),
     code: Schema.String,
     expiresAt: Schema.String,
     attemptsLeft: Schema.Int,
   },
-  Filed: { summary: Schema.String, ticketId: Schema.String, filedAt: Schema.String },
+  Filed: {
+    summary: Schema.String,
+    detail: Schema.optional(Schema.String),
+    ticketId: Schema.String,
+    filedAt: Schema.String,
+    /* What the broker decided. Missing on requests from before brokers could decide. */
+    status: Schema.optional(Schema.Literals(['pending', 'approved', 'declined'])),
+  },
 })
 export type RequestState = typeof RequestState.Type
 
@@ -98,6 +108,25 @@ export const Message = Schema.Struct({
   createdAt: Schema.String,
 })
 export type Message = typeof Message.Type
+
+/* A request a customer confirmed with their code. Nothing changes until a broker approves it. */
+export const ServiceRequest = Schema.Struct({
+  id: Schema.String,
+  threadId: ThreadId,
+  summary: Schema.String,
+  detail: Schema.String,
+  status: Schema.Literals(['pending', 'approved', 'declined']),
+  resolvedBy: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  resolvedAt: Schema.NullOr(Schema.String),
+})
+export type ServiceRequest = typeof ServiceRequest.Type
+
+/* What the brokerage has on file. Only an approved request writes here. */
+export const ProfileField = Schema.Struct({ field: Schema.String, label: Schema.String, value: Schema.String, updatedAt: Schema.NullOr(Schema.String) })
+export type ProfileField = typeof ProfileField.Type
+export const CustomerRecord = Schema.Struct({ profile: Schema.Array(ProfileField), requests: Schema.Array(ServiceRequest) })
+export type CustomerRecord = typeof CustomerRecord.Type
 
 /* A reply Ava is writing. It is sent only if the chat has not moved on. */
 export const Draft = Schema.Struct({
@@ -296,6 +325,10 @@ export const ThreadSummary = Schema.Struct({
   version: Schema.Int,
   updatedAt: Schema.String,
   lastMessage: Schema.NullOr(Schema.String),
+  /* The first thing the customer asked. */
+  title: Schema.NullOr(Schema.String),
+  /* A request a broker still has to decide on. */
+  pendingRequest: Schema.NullOr(Schema.String),
 })
 export type ThreadSummary = typeof ThreadSummary.Type
 
@@ -305,6 +338,7 @@ export const ThreadView = Schema.Struct({
   drafts: Schema.Array(Draft),
   approvals: Schema.Array(Approval),
   events: Schema.Array(AuditEvent),
+  record: CustomerRecord,
 })
 export type ThreadView = typeof ThreadView.Type
 
@@ -320,5 +354,5 @@ export const Role = Schema.Literals(['customer', 'broker'])
 export type Role = typeof Role.Type
 export const Person = Schema.Struct({ id: Schema.String, name: Schema.String, role: Role })
 export type Person = typeof Person.Type
-export const DeskView = Schema.Struct({ me: Person, ...WorkspaceView.fields })
+export const DeskView = Schema.Struct({ me: Person, ...WorkspaceView.fields, record: Schema.NullOr(CustomerRecord) })
 export type DeskView = typeof DeskView.Type

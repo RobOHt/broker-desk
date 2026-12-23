@@ -25,10 +25,14 @@ const s = stylex.create({
 
 const PRIORITY = { NeedsBroker: 0, AvaHandling: 1, BrokerHandling: 1, OptedOut: 2 } as const
 
+const rank = (t: ThreadSummary) => (t.pendingRequest !== null ? 0 : PRIORITY[t.state._tag])
+
 export function ChatList(props: {
   title?: string
   /** Shows what was said last, with chats that wait for a broker on top. */
   live?: boolean
+  /** The customer's own list: named after what they asked. */
+  own?: boolean
   empty?: string
   threads: ReadonlyArray<ThreadSummary>
   brokers: ReadonlyArray<Broker>
@@ -36,7 +40,7 @@ export function ChatList(props: {
   onOpen: (id: ThreadId) => void
 }) {
   const threads = props.live
-    ? props.threads.toSorted((a, b) => PRIORITY[a.state._tag] - PRIORITY[b.state._tag] || b.updatedAt.localeCompare(a.updatedAt))
+    ? props.threads.toSorted((a, b) => (props.own ? 0 : rank(a) - rank(b)) || b.updatedAt.localeCompare(a.updatedAt))
     : props.threads
   return (
     <Card title={props.title ?? 'Open chats'}>
@@ -53,8 +57,12 @@ export function ChatList(props: {
                 {...stylex.props(s.item, t.id === props.activeId && s.active)}
               >
                 <span {...stylex.props(s.top)}>
-                  {t.customerName}
-                  <Badge tone={who.tone}>{t.state._tag === 'NeedsBroker' ? 'Waiting' : who.name.split(' ')[0]}</Badge>
+                  <span {...stylex.props(s.oneLine)}>{props.own ? (t.title ?? 'New chat') : t.customerName}</span>
+                  {props.live && !props.own && t.pendingRequest !== null ? (
+                    <Badge tone="warn">Request</Badge>
+                  ) : (
+                    <Badge tone={who.tone}>{t.state._tag === 'NeedsBroker' ? 'Waiting' : who.name.split(' ')[0]}</Badge>
+                  )}
                 </span>
                 <span {...stylex.props(s.sub, props.live && s.oneLine)}>{props.live ? (t.lastMessage ?? '') : (SCENARIOS.find((x) => x.id === t.scenarioId)?.title ?? t.covers)}</span>
               </button>

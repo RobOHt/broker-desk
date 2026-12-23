@@ -17,10 +17,10 @@ struct InboxScreen: View {
         NavigationSplitView {
             let all = matches
             List(selection: $selected) {
-                section("Waiting for a broker", all.filter(\.state.needsBroker))
-                section("My chats", all.filter { desk.isMine($0.state) })
-                section("Active", all.filter { !$0.state.needsBroker && !desk.isMine($0.state) && $0.state != .optedOut })
-                section("Ended", all.filter { $0.state == .optedOut })
+                section("Needs a broker", all.filter(\.needsAttention))
+                section("My chats", all.filter { !$0.needsAttention && desk.isMine($0.state) })
+                section("Active", all.filter { !$0.needsAttention && !desk.isMine($0.state) && $0.state != .optedOut })
+                section("Ended", all.filter { !$0.needsAttention && $0.state == .optedOut })
             }
             .softScrollEdges()
             .overlay {
@@ -80,7 +80,7 @@ private struct InboxRow: View {
                 .font(.headline)
                 .foregroundStyle(.white)
                 .frame(width: 40, height: 40)
-                .background(thread.state.needsBroker ? Color("ButtonFill") : Color.gray, in: .circle)
+                .background(thread.needsAttention ? Color("ButtonFill") : Color.gray, in: .circle)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
@@ -109,7 +109,8 @@ private struct InboxRow: View {
     }
 
     private var status: (text: String, symbol: String, color: Color) {
-        switch thread.state {
+        if let request = thread.pendingRequest { return ("Request: \(request)", "tray.and.arrow.down.fill", .accentColor) }
+        return switch thread.state {
         case .ava: ("Ava is answering", "sparkles", .accentColor)
         case .needsBroker(let reason): (Self.reasons[reason] ?? "Needs a broker", "hand.raised.fill", .accentColor)
         case .broker(let id): (desk.isMine(thread.state) ? "You are answering" : "\(desk.brokerName(id)) is answering", "person.fill", Color("BrokerFill"))

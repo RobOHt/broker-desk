@@ -1,6 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import type { BrokerId, RequestState, ThreadView } from '../../domain/model'
 import { colors } from '../../styles/tokens.stylex'
+import { RecordCards } from './RecordCards'
 import { Badge, Card, Select, type Tone } from '../ui'
 import { whoIsInCharge } from './labels'
 import { OwnerButton, type OwnerActions } from './OwnerButton'
@@ -31,16 +32,18 @@ function requestText(request: RequestState): string | null {
   switch (request._tag) {
     case 'NoRequest':
       return null
+    case 'NeedsDetail':
+      return `${request.summary}: waiting for the details.`
     case 'NeedsLicence':
       return `${request.summary}: waiting for the licence number.`
     case 'AwaitingCode':
       return `${request.summary}: waiting for YES ${request.code}.`
     case 'Filed':
-      return `${request.summary}: filed as ${request.ticketId}.`
+      return `${request.summary}: ${request.status === 'approved' ? 'approved' : request.status === 'declined' ? 'declined' : 'waiting for a broker'}, number ${request.ticketId}.`
   }
 }
 
-export function SidePanel({ view, onActing, ...owner }: OwnerActions & { view: ThreadView; onActing?: (id: BrokerId) => void }) {
+export function SidePanel({ view, onActing, onRequest, ...owner }: OwnerActions & { view: ThreadView; onActing?: (id: BrokerId) => void; onRequest: (id: string, decision: 'approve' | 'decline', detail: string) => void }) {
   const { thread, events } = view
   const who = whoIsInCharge(thread.state, owner.brokers)
   const request = requestText(thread.request)
@@ -79,6 +82,8 @@ export function SidePanel({ view, onActing, ...owner }: OwnerActions & { view: T
           <p {...stylex.props(s.text)}>{request}</p>
         </Card>
       )}
+
+      <RecordCards record={view.record} onRequest={onRequest} />
 
       <Card title={`Policy: ${thread.policy.covers}`}>
         <ul {...stylex.props(s.list)}>

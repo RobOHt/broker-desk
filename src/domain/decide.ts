@@ -104,6 +104,16 @@ export const CHANGE_SUMMARIES = [
 ] as const
 export type ChangeSummary = (typeof CHANGE_SUMMARIES)[number]
 
+/** What a broker needs to know before they can do it, and how to ask for it. */
+export const DETAIL_QUESTIONS: Readonly<Record<ChangeSummary, string>> = {
+  'Change the address': 'What’s the new address, with the city and postal code?',
+  'Add a car': 'Which car is it? Please send the year, make and model.',
+  'Remove a driver': 'What’s the full name of the driver to remove?',
+  'Change the payment date or method': 'What should it change to, for example the 15th of each month?',
+  'Update contact details': 'What’s the new phone number or email?',
+  'Ask a broker about cancelling': 'What date should it end, and may I ask why?',
+}
+
 /** Changes that need a YES code but no private number. The first match wins. */
 const CHANGES: ReadonlyArray<{ readonly match: RegExp; readonly summary: ChangeSummary; readonly openings: ReadonlyArray<string> }> = [
   {
@@ -298,7 +308,7 @@ function decideForAva(
       )
     }
     if (request._tag === 'NeedsLicence' && inbound.pii.includes('licence')) {
-      return askForCode(request.summary, 'LICENCE_RECEIVED', 'Got it, thank you.', ctx, 'Number hidden before saving.')
+      return askForCode(request.summary, text, 'LICENCE_RECEIVED', 'Got it, thank you.', ctx, 'Number hidden before saving.')
     }
     return reply(
       'PRIVATE_NUMBER_HIDDEN',
@@ -316,7 +326,7 @@ function decideForAva(
       return reply('REQUEST_DROPPED', 'No problem, I dropped that request. Nothing was sent. The old code won’t work anymore.', { _tag: 'NoRequest' })
     }
     if (NEW_CODE.test(text)) {
-      return askForCode(request.summary, 'CODE_REPLACED', 'Here’s a new code. The old one won’t work anymore.', ctx, null)
+      return askForCode(request.summary, request.detail, 'CODE_REPLACED', 'Here’s a new code. The old one won’t work anymore.', ctx, null)
     }
     if (BARE_YES.test(text)) {
       return reply('CODE_MISSING', `Almost there! I need the code too, so I know it’s really you. Reply YES ${request.code}.`)
@@ -324,13 +334,20 @@ function decideForAva(
   }
 
   const change = CHANGES.find((c) => c.match.test(text))
-  if (change !== undefined) return askForCode(change.summary, 'REQUEST_STARTED', choose(change.openings, ctx), ctx, null)
+  if (request._tag === 'NeedsDetail') {
+    if (NEVER_MIND.test(text)) return reply('REQUEST_DROPPED', 'No problem, I dropped that request. Nothing was sent.', { _tag: 'NoRequest' })
+    // "I moved" again is not an address. Anything else that isn't a question is the answer.
+    const isAnswer = !/\?\s*$/.test(text) && !BARE_YES.test(text) && (change === undefined || /\d/.test(text))
+    if (isAnswer) return askForCode(request.summary, text.trim(), 'DETAIL_RECEIVED', 'Got it, thank you.', ctx, null)
+    if (change === undefined || change.summary === request.summary) return reply('DETAIL_MISSING', questionFor(request.summary))
+  }
+  if (change !== undefined) return askForDetail(change.summary, choose(change.openings, ctx))
 
   if (ADD_DRIVER.test(text)) return addDriver(inbound.channel)
   if (DOCUMENTS.test(text)) return sendDocuments(thread)
 
   if (request._tag === 'Filed' && /\?|\b(?:next|now|when|status|update|how\s+long|go\s+through)\b/i.test(text)) {
-    return reply('REQUEST_STATUS', `Your request is with the brokers. The number is ${request.ticketId}. A broker will review it, and it isn’t approved yet. Would you like to talk to a broker now?`)
+    return reply('REQUEST_STATUS', requestStatus(request))
   }
 
   const fill = (line: string) => line.replaceAll('{name}', firstName(thread.customerName)).replaceAll('{covers}', thread.policy.covers)
@@ -382,13 +399,13 @@ const sendDocuments = (thread: ChatFacts): Decision => ({
  * rules above, and the AI is never asked.
  */
 export const aiMayHelp = (decision: Decision): boolean =>
-  decision._tag === 'AvaReplies' && ['SMALL_TALK', 'REQUEST_STATUS', 'REQUEST_STARTED', 'DOCUMENTS_REQUESTED'].includes(decision.event)
+  decision._tag === 'AvaReplies' && ['SMALL_TALK', 'REQUEST_STATUS', 'REQUEST_STARTED', 'DOCUMENTS_REQUESTED', 'DETAIL_RECEIVED', 'DETAIL_MISSING'].includes(decision.event)
 
 /** Turns the AI's menu pick into the same decisions the rules make. Its words are used only for small talk and openings. */
 export function decideFromAi(
   thread: ChatFacts,
   { text, channel }: Pick<Inbound, 'text' | 'channel'>,
-  choice: { readonly action: string; readonly change: ChangeSummary | null; readonly reply: string },
+  choice: { readonly action: string; readonly change: ChangeSummary | null; readonly detail?: string | null | undefined; readonly reply: string },
   ctx: DecideContext,
 ): Decision | null {
   switch (choice.action) {
@@ -401,7 +418,10 @@ export function decideFromAi(
     case 'send_documents':
       return sendDocuments(thread)
     case 'start_change':
-      return choice.change === null ? null : askForCode(choice.change, 'REQUEST_STARTED', choice.reply.trim(), ctx, null)
+      if (choice.change === null) return null
+      return choice.detail
+        ? askForCode(choice.change, choice.detail, 'DETAIL_RECEIVED', choice.reply.trim(), ctx, null)
+        : askForDetail(choice.change, choice.reply.trim())
     case 'reply':
       return { _tag: 'AvaReplies', event: 'AI_REPLIED', body: choice.reply.trim(), request: thread.request, note: null }
     default:
@@ -409,8 +429,34 @@ export function decideFromAi(
   }
 }
 
+const isChange = (summary: string): summary is ChangeSummary => Object.hasOwn(DETAIL_QUESTIONS, summary)
+const questionFor = (summary: string) => (isChange(summary) ? DETAIL_QUESTIONS[summary] : 'Can you tell me a bit more?')
+
+function askForDetail(summary: ChangeSummary, opening: string): Decision {
+  return {
+    _tag: 'AvaReplies',
+    event: 'REQUEST_STARTED',
+    body: `${opening} ${questionFor(summary)}`,
+    request: { _tag: 'NeedsDetail', summary },
+    note: null,
+  }
+}
+
+/** Only what is true right now. */
+function requestStatus(request: Extract<RequestState, { _tag: 'Filed' }>): string {
+  switch (request.status) {
+    case 'approved':
+      return `A broker approved request ${request.ticketId}, and your details are saved. Is there anything else?`
+    case 'declined':
+      return `A broker did not approve request ${request.ticketId}, so nothing changed. Would you like to talk to a broker about it?`
+    default:
+      return `Your request is with the brokers. The number is ${request.ticketId}. A broker will review it, and it isn’t approved yet. Would you like to talk to a broker now?`
+  }
+}
+
 function askForCode(
   summary: string,
+  detail: string | undefined,
   event: string,
   opening: string,
   ctx: DecideContext,
@@ -419,10 +465,11 @@ function askForCode(
   return {
     _tag: 'AvaReplies',
     event,
-    body: `${opening} Reply YES ${ctx.newCode} to send your request: ${summary.toLowerCase()}. This is not a confirmation of coverage.`,
+    body: `${opening} Reply YES ${ctx.newCode} to send your request: ${summary.toLowerCase()}${detail === undefined ? '' : ` (${detail})`}. This is not a confirmation of coverage.`,
     request: {
       _tag: 'AwaitingCode',
       summary,
+      ...(detail === undefined ? {} : { detail }),
       code: ctx.newCode,
       expiresAt: new Date(ctx.now.getTime() + CODE_TTL_MS).toISOString(),
       attemptsLeft: CODE_ATTEMPTS,
@@ -440,12 +487,13 @@ function decideCode(
 ): Decision {
   return RequestState.match(request, {
     NoRequest: () => reply('CODE_NOT_EXPECTED', 'I don’t have a request waiting for a code. What can I help with?'),
+    NeedsDetail: (needs) => reply('CODE_NOT_EXPECTED', questionFor(needs.summary)),
     NeedsLicence: () => reply('CODE_NOT_EXPECTED', `I still need the driver’s licence number first. Please send it ${channel === 'web' ? 'here' : 'on iMessage'}.`),
     Filed: (filed) =>
       reply('ALREADY_FILED', `Your request is already in. The number is ${filed.ticketId}. You don’t need to do anything else.`),
     AwaitingCode: (waiting): Decision => {
       if (ctx.now.getTime() > Date.parse(waiting.expiresAt)) {
-        return askForCode(waiting.summary, 'CODE_EXPIRED', 'That code has expired, so I made a new one.', ctx, 'Old code. Nothing was filed.')
+        return askForCode(waiting.summary, waiting.detail, 'CODE_EXPIRED', 'That code has expired, so I made a new one.', ctx, 'Old code. Nothing was filed.')
       }
       if (code !== waiting.code) {
         const attemptsLeft = waiting.attemptsLeft - 1
@@ -468,7 +516,14 @@ function decideCode(
       return reply(
         'REQUEST_FILED',
         `Done. Your request is in, and a broker will review it. The number is ${ctx.newTicket}. This is not a confirmation of coverage.`,
-        { _tag: 'Filed', summary: waiting.summary, ticketId: ctx.newTicket, filedAt: ctx.now.toISOString() },
+        {
+          _tag: 'Filed',
+          summary: waiting.summary,
+          ...(waiting.detail === undefined ? {} : { detail: waiting.detail }),
+          ticketId: ctx.newTicket,
+          filedAt: ctx.now.toISOString(),
+          status: 'pending',
+        },
         'Code matched. Request filed.',
       )
     },

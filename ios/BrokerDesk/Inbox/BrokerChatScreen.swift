@@ -12,7 +12,12 @@ struct BrokerChatScreen: View {
             if let view = desk.open[id] {
                 chat(view)
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView().opacity(desk.threads[id] == nil ? 0 : 1).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .overlay {
+            if desk.me != nil, desk.threads[id] == nil {
+                ContentUnavailableView("Chat deleted", systemImage: "trash", description: Text("The customer deleted this chat."))
             }
         }
         .navigationTitle(desk.threads[id]?.customerName ?? "")
@@ -24,6 +29,7 @@ struct BrokerChatScreen: View {
     private func chat(_ view: ThreadView) -> some View {
         let thread = view.thread
         return MessageList(view: view, reader: .broker) {
+            ForEach(view.pendingRequests) { RequestCard(request: $0) }
             if let approval = view.approvals.first(where: { $0.status == "pending" }) {
                 ApprovalCard(approval: approval, thread: thread).id(approval.id)
             }
@@ -69,6 +75,47 @@ struct BrokerChatScreen: View {
         case .needsBroker: "Waiting for a broker"
         case .broker(let other): desk.isMine(state) ? "You are answering" : "\(desk.brokerName(other)) is answering"
         case .optedOut: "Ended"
+        }
+    }
+}
+
+/// The customer confirmed this with their code. Approving it writes it to their profile.
+private struct RequestCard: View {
+    let request: ServiceRequest
+    @Environment(Desk.self) private var desk
+    @State private var detail = ""
+    @State private var isBusy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(request.summary, systemImage: "tray.and.arrow.down.fill").font(.headline)
+            Text("Confirmed by the customer. Check it, then approve to save it to their profile.").font(.subheadline).foregroundStyle(.secondary)
+            TextField("Details", text: $detail, axis: .vertical)
+                .lineLimit(1...5)
+                .padding(12)
+                .background(Color(.tertiarySystemBackground), in: .rect(cornerRadius: 12))
+                .accessibilityIdentifier("requestDetail")
+            HStack {
+                Button("Approve") { decide(true) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color("ButtonFill"))
+                    .disabled(detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Decline", role: .destructive) { decide(false) }.buttonStyle(.bordered)
+            }
+            .controlSize(.large)
+            .disabled(isBusy)
+            Text(request.id).font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 20))
+        .onAppear { if detail.isEmpty { detail = request.detail } }
+    }
+
+    private func decide(_ approve: Bool) {
+        isBusy = true
+        Task {
+            await desk.resolve(request, approve: approve, detail: detail)
+            isBusy = false
         }
     }
 }
@@ -135,7 +182,7 @@ private struct DetailsSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if let request = view.thread.request.text { Section("Request") { Text(request) } }
+                RecordSections(record: view.record)
                 Section("Sample policy \(view.thread.policy.number): \(view.thread.policy.covers)") {
                     ForEach(view.thread.policy.coverages) { coverage in
                         VStack(alignment: .leading, spacing: 2) {

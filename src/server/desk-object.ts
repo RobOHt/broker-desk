@@ -85,7 +85,7 @@ export abstract class DeskObject extends DurableObject {
     }
     const result = await handle((effect) => this.runtime.runPromiseExit(effect, { signal: request.signal }), raw)
     if (result.changed) {
-      this.live.publish(changedThread(result.body))
+      this.live.publish(name === 'deleteChat' ? { threadId: (raw as { threadId: string }).threadId, version: null } : changedThread(result.body))
       await this.schedule()
       if (name === 'customerMessage') this.ctx.waitUntil(this.think(request.headers.get(NETWORK_HEADER) ?? 'unknown'))
     }

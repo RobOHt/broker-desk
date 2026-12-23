@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { BrokerId, DeskView, ThreadId, ThreadView } from '../../domain/model'
 import { callOffice } from '../../lib/api'
 import { colors, media } from '../../styles/tokens.stylex'
@@ -7,6 +7,7 @@ import { ApprovalCard } from '../inbox/ApprovalCard'
 import { ChatList } from '../inbox/ChatList'
 import { Composer } from '../inbox/Composer'
 import { Conversation } from '../inbox/Conversation'
+import { RecordCards } from '../inbox/RecordCards'
 import { SidePanel } from '../inbox/SidePanel'
 import { useChats } from '../inbox/useChats'
 import { Shell } from '../Shell'
@@ -21,7 +22,6 @@ const s = stylex.create({
     gap: { default: 16, [media.phone]: 12 },
     alignItems: 'start',
   },
-  one: { maxWidth: 760, marginInline: 'auto' },
   column: { display: 'flex', flexDirection: 'column', gap: { default: 16, [media.phone]: 12 }, minWidth: 0 },
   wideOnly: { display: { default: 'flex', [media.narrow]: 'none' } },
   middle: { order: { default: 0, [media.narrow]: -1 } },
@@ -55,38 +55,75 @@ function SignedInBar({ desk }: { desk: DeskView }) {
 export const DeskPage = (props: Props) => (props.desk.me.role === 'broker' ? <BrokerDesk {...props} /> : <CustomerDesk {...props} />)
 
 function CustomerDesk({ desk, chatId, onChat, onStale }: Props) {
-  const mine = chatId ?? desk.threads[0]?.id
-  const { view, error, clearError, connection, finish } = useChats({ threads: desk.threads, chatId: mine, onChat, getThread, live: LIVE, reload: onStale })
+  const { threads, view, error, clearError, connection, finish, forget } = useChats({ threads: desk.threads, chatId, onChat, getThread, live: LIVE, reload: onStale })
+  const [isDeleting, setDeleting] = useState(false)
+  const start = () => void finish(callOffice('startChat', {}), true)
+
+  // Someone with one chat goes straight into it.
+  const only = desk.threads.length === 1 ? desk.threads[0]?.id : undefined
+  const landed = useRef(false)
+  useEffect(() => {
+    if (landed.current) return
+    landed.current = true
+    if (chatId === undefined && only !== undefined) onChat(only, { replace: true })
+  }, [chatId, only, onChat])
+
+  const remove = async (id: ThreadId) => {
+    if (!window.confirm('Delete this chat? Its messages are removed for you and the brokers, and requests still waiting are cancelled. Your saved details stay.')) return
+    setDeleting(true)
+    const reply = await callOffice('deleteChat', { threadId: id })
+    setDeleting(false)
+    if (reply.ok || reply.tag === 'NotFound') forget(id)
+  }
+
   return (
     <Shell connection={connection}>
-      <div {...stylex.props(s.one)}>
-        <SignedInBar desk={desk} />
-        {view === null ? (
-          <p role="status">Loading…</p>
-        ) : (
-          <div {...stylex.props(s.column)}>
-            <Conversation view={view} brokers={desk.brokers} />
-            {view.thread.state._tag === 'OptedOut' ? (
-              <Card title="You said STOP">
-                <p {...stylex.props(s.text)}>Nobody can message you here any more.</p>
-                <br />
-                <Button kind="primary" onClick={() => void finish(callOffice('startChat', {}), true)}>Start a new chat</Button>
-              </Card>
-            ) : (
-              <Composer
-                key={view.thread.id}
-                as="customer"
-                view={view}
-                brokers={desk.brokers}
-                acting={desk.me.id as BrokerId}
-                onCustomer={(channel, body) => finish(callOffice('customerMessage', { threadId: view.thread.id, channel, body }))}
-                onBroker={() => Promise.resolve(false)}
-              />
-            )}
-          </div>
-        )}
-        <ErrorBar error={error} at={mine} onClose={clearError} />
+      <SignedInBar desk={desk} />
+      <div {...stylex.props(s.grid)}>
+        <div {...stylex.props(s.column, chatId !== undefined && s.wideOnly)}>
+          <Button kind="primary" onClick={start}>New chat</Button>
+          <ChatList
+            live
+            own
+            title="Your chats"
+            empty="No chats yet."
+            threads={threads}
+            brokers={desk.brokers}
+            activeId={view?.thread.id ?? null}
+            onOpen={(threadId) => void finish(getThread(threadId), true)}
+          />
+        </div>
+        <div {...stylex.props(s.column, chatId !== undefined && s.middle)}>
+          {view === null ? (
+            <Card title={chatId === undefined ? 'Pick a chat, or start a new one' : 'Loading…'}>
+              <p {...stylex.props(s.text)}>Ava answers right away. A broker can join when you need one.</p>
+            </Card>
+          ) : (
+            <>
+              <BackLink to="/desk">Your chats</BackLink>
+              <Conversation view={view} brokers={desk.brokers} />
+              {view.thread.state._tag === 'OptedOut' ? (
+                <Card title="You said STOP">
+                  <p {...stylex.props(s.text)}>Nobody can message you in this chat any more. You can start a new one.</p>
+                </Card>
+              ) : (
+                <Composer
+                  key={view.thread.id}
+                  as="customer"
+                  view={view}
+                  brokers={desk.brokers}
+                  acting={desk.me.id as BrokerId}
+                  onCustomer={(channel, body) => finish(callOffice('customerMessage', { threadId: view.thread.id, channel, body }))}
+                  onBroker={() => Promise.resolve(false)}
+                />
+              )}
+              <Button disabled={isDeleting} onClick={() => void remove(view.thread.id)}>Delete this chat</Button>
+            </>
+          )}
+        </div>
+        <div {...stylex.props(s.column)}>{(view?.record ?? desk.record) !== null && <RecordCards record={view?.record ?? desk.record ?? { profile: [], requests: [] }} />}</div>
       </div>
+      <ErrorBar error={error} at={chatId} onClose={clearError} />
     </Shell>
   )
 }
@@ -106,7 +143,7 @@ function BrokerDesk({ desk, chatId, onChat, onStale }: Props) {
   }, [threads, desk.brokers, onStale])
 
   const at = (v: ThreadView) => ({ threadId: v.thread.id, expectedVersion: v.thread.version, brokerId: me })
-  const waiting = threads.filter((t) => t.state._tag === 'NeedsBroker').length
+  const waiting = threads.filter((t) => t.state._tag === 'NeedsBroker' || t.pendingRequest !== null).length
   const pending = view?.approvals.find((a) => a.status === 'pending')
   const owner = view !== null && {
     brokers: desk.brokers,
@@ -162,7 +199,11 @@ function BrokerDesk({ desk, chatId, onChat, onStale }: Props) {
             </>
           )}
         </div>
-        {owner !== false && <SidePanel view={view} {...owner} />}
+        {owner !== false && <SidePanel
+            view={view}
+            onRequest={(requestId, decision, detail) => void finish(callOffice('resolveRequest', { requestId, brokerId: me, decision, detail }))}
+            {...owner}
+          />}
       </div>
       <ErrorBar error={error} at={chatId} onClose={clearError} />
     </Shell>

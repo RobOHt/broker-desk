@@ -17,7 +17,7 @@ const replyTo = (...args: Parameters<typeof ask>) => {
   return decision
 }
 
-describe('asking for a change starts a YES code', () => {
+describe('asking for a change first gets the missing detail', () => {
   test.each([
     ['I moved to a new place', 'Change the address'],
     ['I just moved last week', 'Change the address'],
@@ -28,10 +28,23 @@ describe('asking for a change starts a YES code', () => {
     ['cancel my policy', 'Ask a broker about cancelling'],
   ])('%s', (text, summary) => {
     const { request, body } = replyTo(text)
-    expect(request).toMatchObject({ _tag: 'AwaitingCode', summary, code: '5678' })
-    expect(body).toContain('Reply YES 5678')
+    expect(request).toEqual({ _tag: 'NeedsDetail', summary })
+    expect(body).toContain('?')
+    expect(body).not.toContain('YES')
+  })
+
+  test('the detail then gets a YES code, and is shown back', () => {
+    const { request, body } = replyTo('12 King St W, Toronto M5H 1A1', { _tag: 'NeedsDetail', summary: 'Change the address' })
+    expect(request).toMatchObject({ _tag: 'AwaitingCode', detail: '12 King St W, Toronto M5H 1A1', code: '5678' })
+    expect(body).toContain('Reply YES 5678 to send your request: change the address (12 King St W, Toronto M5H 1A1)')
     expect(body).toContain('not a confirmation of coverage')
   })
+
+  test.each(['I moved', 'yes', 'why do you need that?'])('"%s" is not an address', (text) =>
+    expect(replyTo(text, { _tag: 'NeedsDetail', summary: 'Change the address' }).request._tag).toBe('NeedsDetail'))
+
+  test('never mind drops it before a code exists', () =>
+    expect(replyTo('never mind', { _tag: 'NeedsDetail', summary: 'Change the address' }).request._tag).toBe('NoRequest'))
 
   test('adding a person still needs a licence number first', () => {
     expect(replyTo('I want to add my partner Maya to my car insurance.').request._tag).toBe('NeedsLicence')
@@ -44,7 +57,7 @@ test('after sending a request, "what next?" gets its status', () => {
 })
 
 describe('while a code is waiting', () => {
-  test('the right code files it', () => expect(replyTo('yes 1234', waiting).request._tag).toBe('Filed'))
+  test('the right code files it', () => expect(replyTo('yes 1234', waiting).request).toMatchObject({ _tag: 'Filed', status: 'pending' }))
   test('a wrong code files nothing', () => expect(replyTo('YES 0000', waiting).request).toMatchObject({ _tag: 'AwaitingCode', attemptsLeft: 2 }))
   test('yes without the code files nothing', () => expect(replyTo('yes', waiting).request).toEqual(waiting))
   test('never mind drops it', () => expect(replyTo('Never mind', waiting).request).toEqual({ _tag: 'NoRequest' }))

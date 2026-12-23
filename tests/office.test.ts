@@ -3,7 +3,7 @@ import { expect, test, vi } from 'vitest'
 import type { AiChoice } from '../src/domain/ava-ai'
 import type { OfficeInput, OfficeOutput, OfficeProcedure } from '../src/domain/contract'
 import * as Desk from '../src/domain/desk'
-import type { Person, Role } from '../src/domain/model'
+import type { Person, Role, ThreadId } from '../src/domain/model'
 import { SESSION_MS, initOffice, maySee, officeCall, saveAppCode, signIn, signOut, useAppCode, whoIs } from '../src/domain/office'
 import { handleOfficeRpc } from '../src/domain/router'
 import { sqlLayer, type SqlDb } from '../src/domain/sql'
@@ -106,8 +106,8 @@ test('a customer never gets the broker draft, the log, or a code that was not se
   const office = makeOffice()
   const ana = office.join('a', 'Ana Lee', 'customer')
   const noor = office.join('n', 'Noor S', 'broker')
-  await office.ask(ana, 'I moved')
-  await office.aiSays({ action: 'start_change', change: 'Change the address', reply: 'Congrats!' })
+  await office.ask(ana, 'I moved to 5 Elm Ave')
+  await office.aiSays({ action: 'start_change', change: 'Change the address', detail: '5 Elm Ave', reply: 'Congrats!' })
   const threadId = (await office.as(ana, 'getDesk', {})).threads[0]!.id
   expect((await office.as(ana, 'getThread', { threadId })).thread.request).toMatchObject({ _tag: 'AwaitingCode', code: '' })
   const view = await office.ask(ana, 'am I covered for a flood?')
@@ -115,11 +115,10 @@ test('a customer never gets the broker draft, the log, or a code that was not se
   expect((await office.as(noor, 'getThread', { threadId })).approvals).toHaveLength(1)
 })
 
-test('STOP ends a chat for good, and only the customer can open a new one', async () => {
+test('STOP ends a chat for good, and the customer can open a new one', async () => {
   const office = makeOffice()
   const ana = office.join('a', 'Ana Lee', 'customer')
   await office.ask(ana, 'hello')
-  expect(await office.refusal(ana, 'startChat', {})).toBe('NotAllowed')
   await office.ask(ana, 'STOP')
   const fresh = await office.as(ana, 'startChat', {})
   expect(fresh.thread.state._tag).toBe('AvaHandling')
@@ -164,6 +163,107 @@ test('a session ends on sign out and after a week, and signing in again keeps th
 test('a signed-out request gets a 401', async () => {
   const office = makeOffice()
   expect(await handleOfficeRpc((e) => Effect.runPromiseExit(office.ready(e)), null, 'getDesk', {})).toMatchObject({ status: 401, changed: false })
+})
+
+/* ---------------- many chats, and requests that really do something ---------------- */
+
+/** Ana asks, gives the detail, and confirms with her code. */
+async function sendRequest(office: ReturnType<typeof makeOffice>, who: Person, threadId: ThreadId, ask: string, choice: Partial<AiChoice>) {
+  await office.as(who, 'customerMessage', { threadId, channel: 'web', body: ask })
+  await office.aiSays({ action: 'start_change', reply: 'Sure!', ...choice })
+  const broker = office.db.exec('SELECT request FROM threads WHERE id = ?', threadId)[0]!
+  const { code } = JSON.parse(String(broker.request)) as { code: string }
+  const view = await office.as(who, 'customerMessage', { threadId, channel: 'web', body: `YES ${code}` })
+  return view.record.requests[0]!
+}
+const onFile = (view: { record: { profile: ReadonlyArray<{ field: string; value: string }> } | null }, field: string) => view.record?.profile.find((f) => f.field === field)?.value
+
+test('an address changes only after a broker approves it, and then in every chat', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  const noor = office.join('n', 'Noor S', 'broker')
+  const first = (await office.as(ana, 'getDesk', {})).threads[0]!.id
+  const request = await sendRequest(office, ana, first, 'I moved to 5 Elm Ave Toronto', { change: 'Change the address', detail: '5 Elm Ave Toronto' })
+  expect(request).toMatchObject({ summary: 'Change the address', detail: '5 Elm Ave Toronto', status: 'pending' })
+  expect(onFile(await office.as(ana, 'getDesk', {}), 'address')).toBe('')
+
+  expect((await office.as(noor, 'getDesk', {})).threads[0]).toMatchObject({ pendingRequest: 'Change the address', title: 'I moved to 5 Elm Ave Toronto' })
+  const input = { requestId: request.id, brokerId: 'x' as never, decision: 'approve' as const, detail: '5 Elm Ave, Toronto M4B 1B3' }
+  expect(await office.refusal(ana, 'resolveRequest', input)).toBe('NotAllowed')
+  const done = await office.as(noor, 'resolveRequest', input)
+  expect(done.messages.at(-1)?.body).toBe(`Noor S approved request ${request.id}. Address on file: 5 Elm Ave, Toronto M4B 1B3.`)
+  expect(done.thread.request).toMatchObject({ _tag: 'Filed', status: 'approved' })
+  expect(await office.refusal(noor, 'resolveRequest', input)).toBe('AlreadyResolved')
+
+  const second = await office.as(ana, 'startChat', {})
+  expect(second.thread.id).not.toBe(first)
+  expect(onFile(second, 'address')).toBe('5 Elm Ave, Toronto M4B 1B3')
+  expect((await office.as(noor, 'getDesk', {})).threads.find((t) => t.id === first)?.pendingRequest).toBeNull()
+})
+
+test('a declined request changes nothing', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  const noor = office.join('n', 'Noor S', 'broker')
+  const threadId = (await office.as(ana, 'getDesk', {})).threads[0]!.id
+  const request = await sendRequest(office, ana, threadId, 'I bought a 2024 RAV4', { change: 'Add a car', detail: '2024 RAV4' })
+  const after = await office.as(noor, 'resolveRequest', { requestId: request.id, brokerId: 'n' as never, decision: 'decline', detail: '' })
+  expect(onFile(after, 'vehicles')).toBe('2021 Honda Civic')
+  expect(after.messages.at(-1)?.body).toContain('Nothing was changed')
+})
+
+test('a car is added to the list, and the AI hears about it', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  const noor = office.join('n', 'Noor S', 'broker')
+  const threadId = (await office.as(ana, 'getDesk', {})).threads[0]!.id
+  const request = await sendRequest(office, ana, threadId, 'I bought a 2024 RAV4', { change: 'Add a car', detail: '2024 RAV4' })
+  const after = await office.as(noor, 'resolveRequest', { requestId: request.id, brokerId: 'n' as never, decision: 'approve', detail: '' })
+  expect(onFile(after, 'vehicles')).toBe('2021 Honda Civic\n2024 RAV4')
+  await office.as(ana, 'customerMessage', { threadId, channel: 'web', body: 'thanks' })
+  expect(JSON.stringify(await office.run(Desk.pendingTurns))).toContain('2021 Honda Civic, 2024 RAV4')
+})
+
+test('chats are kept per person, and an empty one is reused', async () => {
+  const office = makeOffice()
+  const [ana, ben] = [office.join('a', 'Ana Lee', 'customer'), office.join('b', 'Ben Wu', 'customer')]
+  await office.ask(ana, 'hello')
+  const second = await office.as(ana, 'startChat', {})
+  expect((await office.as(ana, 'startChat', {})).thread.id).toBe(second.thread.id)
+  expect((await office.as(ana, 'getDesk', {})).threads).toHaveLength(2)
+  expect((await office.as(ben, 'getDesk', {})).threads).toHaveLength(1)
+  signOut(office.db, 'hash-a-customer')
+  office.join('a', 'Ana Lee', 'customer')
+  expect((await office.as(ana, 'getDesk', {})).threads).toHaveLength(2)
+})
+
+test('deleting a chat really removes its text, for everyone', async () => {
+  const office = makeOffice()
+  const [ana, ben] = [office.join('a', 'Ana Lee', 'customer'), office.join('b', 'Ben Wu', 'customer')]
+  const noor = office.join('n', 'Noor S', 'broker')
+  const threadId = (await office.as(ana, 'getDesk', {})).threads[0]!.id
+  await sendRequest(office, ana, threadId, 'I moved to 77 Zebra Lane', { change: 'Change the address', detail: '77 Zebra Lane' })
+  expect(await office.refusal(ben, 'deleteChat', { threadId })).toBe('NotFound')
+  expect(await office.refusal(noor, 'deleteChat', { threadId })).toBe('NotAllowed')
+
+  await office.as(ana, 'customerMessage', { threadId, channel: 'web', body: 'hello again' })
+  const [turn] = await office.run(Desk.pendingTurns)
+  expect((await office.as(ana, 'deleteChat', { threadId })).threads).toHaveLength(0)
+  expect(await office.refusal(noor, 'getThread', { threadId })).toBe('NotFound')
+  // An AI answer that arrives after the deletion has nowhere to go.
+  await office.run(Desk.finishTurn(turn!.draftId, { ok: true, model: 'Test AI', ms: 1, choice: { action: 'reply', change: null, reply: 'Hi' } }))
+  const tables = office.db.exec(`SELECT name FROM sqlite_master WHERE type = 'table'`).map((t) => String(t.name))
+  for (const table of tables) expect(JSON.stringify(office.db.exec(`SELECT * FROM ${table}`)), table).not.toMatch(/zebra/i)
+})
+
+test('deleting chats does not reset the daily AI limit', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  for (let i = 0; i < Desk.AI_TURNS_PER_DAY; i++) office.db.exec('INSERT INTO ai_turns (who, at) VALUES (?, ?)', 'a', new Date().toISOString())
+  const { threads } = await office.as(ana, 'getDesk', {})
+  await office.as(ana, 'deleteChat', { threadId: threads[0]!.id })
+  await office.as(ana, 'startChat', {})
+  expect((await office.ask(ana, 'hello')).drafts.at(-1)?.status).toBe('typing')
 })
 
 /* ---------------- signing in with Google ---------------- */
