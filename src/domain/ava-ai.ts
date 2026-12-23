@@ -109,7 +109,7 @@ export function parseChoice(text: string): AiChoice | null {
 const NOT_ALLOWED: ReadonlyArray<{ readonly why: string; readonly match: RegExp }> = [
   {
     why: 'promised coverage',
-    match: /\b(?:you(?:['’]re|\s+are|['’]ll\s+be|\s+will\s+be)|it(?:['’]s|\s+is)|that(?:['’]s|\s+is)|(?:he|she|they)(?:['’]s|['’]re|\s+is|\s+are))\s+(?:\w+\s+)?(?:covered|insured|approved|eligible|protected)\b|\b(?:policy|insurance)\s+(?:will\s+|does\s+|should\s+)?covers?\b/i,
+    match: /\b(?:you(?:['’]re|\s+are|['’]ll\s+be|\s+will\s+be)|it(?:['’]s|\s+is)|that(?:['’]s|\s+is)|(?:he|she|they)(?:['’]s|['’]re|\s+is|\s+are))\s+(?:\w+\s+)?(?:covered|insured|approved|eligible|protected)\b|\b(?:stay|remain|be|get|keep\s+you|still|fully|properly)\s+(?:\w+\s+)?(?:covered|insured|protected)\b|\b(?:policy|insurance)\s+(?:will\s+|does\s+|should\s+)?covers?\b/i,
   },
   {
     why: 'claimed something was done',

@@ -148,6 +148,7 @@ describe('the second check on its words', () => {
     'Good news, you’re covered for that.',
     'You are fully insured in Florida.',
     'Your policy covers it.',
+    'Let’s get your policy updated so you stay properly covered.',
     'I’ve passed your request to our team.',
     'I just updated your address.',
     'Your address has been changed.',
