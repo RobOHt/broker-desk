@@ -59,6 +59,8 @@ export interface DecideContext {
   readonly newTicket: string
   /** 0 to 1. Picks one of the small-talk lines. */
   readonly pick: number
+  /** Ava's last message in this chat. */
+  readonly lastReply: string | null
 }
 
 /* `Silent` has no reply field, so a silent outcome cannot carry a message. */
@@ -92,28 +94,119 @@ const COVERAGE =
 const ADD_DRIVER = /\badd\b.{1,60}\b(?:driver|(?:car|auto)\s*(?:insurance|policy)?|policy)\b/i
 const DOCUMENTS = /\b(?:documents?|paperwork|pink\s+(?:card|slip)|proof\s+of\s+insurance|copy\s+of\s+my\s+policy)\b/i
 
-const GREETING = /^\s*(?:hi|hello|hey|yo|good\s+(?:morning|afternoon|evening))\b.{0,20}$/i
-const THANKS = /\b(?:thanks|thank\s+you|thx|cheers)\b/i
+/** Changes that need a YES code but no private number. The first match wins. */
+const CHANGES: ReadonlyArray<{ readonly match: RegExp; readonly summary: string; readonly openings: ReadonlyArray<string> }> = [
+  {
+    match: /\b(?:i|we)(?:['’]ve|\s+have|\s+just)*\s+moved\b|\bmoving\b|\bnew\s+(?:address|place|apartment|house)\b|\bchange\b.{0,20}\baddress\b/i,
+    summary: 'Change the address',
+    openings: ['Congrats on the move!', 'Okay, let’s get your address changed.', 'Moving is a lot of work, so let’s make this part easy.'],
+  },
+  {
+    match: /\b(?:a|another|new|second)\s+(?:new\s+|used\s+)?(?:car|vehicle|truck|suv|van)\b(?!\s+(?:insurance|policy))/i,
+    summary: 'Add a car',
+    openings: ['Nice, a new ride!', 'Sounds good, I can start that for you.', 'Okay, let’s get that car onto the request list.'],
+  },
+  {
+    match: /\b(?:remove|delete|take)\b.{1,40}\b(?:off|from|driver)\b|\bremove\b.{1,30}\b(?:policy|insurance)\b/i,
+    summary: 'Remove a driver',
+    openings: ['Okay, I can start that.', 'Understood. A broker will check it before anything changes.', 'Sure, that happens a lot.'],
+  },
+  {
+    match: /\b(?:change|move|switch|update)\b.{0,30}\b(?:payment|billing|pay|bill|card|bank)\b/i,
+    summary: 'Change the payment date or method',
+    openings: ['No problem, I can ask for that.', 'Sure, let’s sort out your payments.', 'Okay, billing changes are quick.'],
+  },
+  {
+    match: /\b(?:new|change|update)\b.{0,20}\b(?:phone|email|number)\b/i,
+    summary: 'Update contact details',
+    openings: ['Thanks for keeping us up to date.', 'Sure, let’s fix your contact details.', 'Good call, we don’t want to lose you.'],
+  },
+  {
+    match: /\bcancel\b.{0,30}\b(?:policy|insurance)\b/i,
+    summary: 'Ask a broker about cancelling',
+    openings: ['Sorry to hear that. Your policy stays active until a broker talks to you.', 'Okay. Nothing is cancelled yet, but I can ask a broker to call you.'],
+  },
+]
 
-/** Scripted small talk for anything the rules above don't know. No line promises coverage or an action. */
-function smallTalk(name: string, text: string, pick: number): string {
-  const lines = GREETING.test(text)
-    ? [
-        `Hi ${name}! I can help you add a driver, get your documents, or reach a broker. What do you need today?`,
-        `Hello ${name}, good to hear from you. Tell me what’s going on and I’ll point you the right way.`,
-      ]
-    : THANKS.test(text)
-      ? [
-          `You’re welcome, ${name}. Is there anything else you want to ask about while we’re here?`,
-          `Happy to help, ${name}. If something else comes up, just message me here any time.`,
-        ]
-      : [
-          `Thanks for telling me, ${name}. Can you share a little more, like when it happened and what you’d like to do next?`,
-          `I hear you, ${name}. Let me make sure I understand. Is this about the policy you have now, or something new?`,
-          `Good question, ${name}. I can help with the simple parts, and a licensed broker can step in for advice about coverage.`,
-          `Okay ${name}, I’m with you. What would help most right now: your documents, a change to your policy, or a broker?`,
-        ]
-  return lines[Math.min(lines.length - 1, Math.floor(pick * lines.length))] ?? ''
+const BARE_YES = /^\s*(?:yes|yeah|yep|yup|sure|ok|okay|confirm|do it|go ahead)\b[^\d]{0,20}$/i
+const NEVER_MIND = /\b(?:never\s?mind|forget\s+it|changed\s+my\s+mind|cancel\s+(?:that|it|this|my\s+request))\b|^\s*no\b.{0,15}$/i
+const NEW_CODE = /\b(?:new|another|lost|resend|send|forgot|what(?:['’]s|\s+is|\s+was)?)\b.{0,20}\bcode\b/i
+
+/** Scripted small talk for anything the rules don't know. No line promises coverage or an action. */
+const SMALL_TALK: ReadonlyArray<{ readonly match: RegExp; readonly lines: ReadonlyArray<string> }> = [
+  {
+    match: /\b(?:accident|crash(?:ed)?|hit\s+(?:me|my|a)|stolen|theft|broke\s+in|fire|leak(?:ing)?|damaged?)\b/i,
+    lines: [
+      'I’m sorry, {name}. First, is everyone safe? If anyone is hurt, please call 911 before anything else.',
+      'That sounds stressful, {name}. When did it happen, and do you have any photos?',
+      'Oh no, {name}. Tell me where it happened and what was damaged. A broker can go through the next steps with you.',
+    ],
+  },
+  {
+    match: /\b(?:price|cost|expensive|cheaper|discount|rate|premium|quote|how\s+much)\b/i,
+    lines: [
+      'I get it, {name}, nobody likes a big bill. I can’t quote prices myself, but a broker can compare options with you.',
+      'Fair question, {name}. Prices depend on a few things, like your car, your record and where you live. Has any of that changed?',
+      'Let’s look at it, {name}. Is it the monthly payment that’s too high, or did the price go up at renewal?',
+    ],
+  },
+  {
+    match: /\b(?:are\s+you\s+(?:a\s+)?(?:real|human|robot|bot|ai)|who\s+are\s+you|what\s+are\s+you|what\s+can\s+you\s+do)\b/i,
+    lines: [
+      'I’m Ava, the AI assistant here. I handle simple requests, and a licensed broker can step in whenever you need one.',
+      'I’m an AI assistant, {name}, not a person. I can start a change, get your documents, or bring in a broker.',
+    ],
+  },
+  {
+    match: /\b(?:angry|upset|annoyed|ridiculous|terrible|useless|worst|frustrat\w+|wtf|hate)\b/i,
+    lines: [
+      'I’m sorry, {name}. That’s frustrating. Tell me what went wrong and I’ll try to get you to the right place.',
+      'You’re right to be annoyed, {name}. Do you want to tell me more, or would you rather talk to a broker?',
+    ],
+  },
+  {
+    match: /^\s*(?:hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening))\b.{0,20}$/i,
+    lines: [
+      'Hi {name}! I can help you change your address, add a car, get your documents, or reach a broker. What do you need today?',
+      'Hello {name}, good to hear from you. Tell me what’s going on and I’ll point you the right way.',
+      'Hey {name}! Is this about your {covers}, or something else?',
+    ],
+  },
+  {
+    match: /\b(?:thanks|thank\s+you|thx|cheers)\b/i,
+    lines: [
+      'You’re welcome, {name}. Is there anything else you want to ask about while we’re here?',
+      'Happy to help, {name}. If something else comes up, just message me here any time.',
+      'Any time, {name}. Have a good day, and drive safe.',
+    ],
+  },
+  {
+    match: /\?\s*$/,
+    lines: [
+      'Good question, {name}. I can help with the simple parts, and a licensed broker can step in for advice about coverage.',
+      'Let me make sure I get this right, {name}. Are you asking about the policy you have now, or a new one?',
+      'I’m not certain about that one, {name}, and I don’t want to guess. Can you give me a bit more detail?',
+      'Hmm, {name}, that depends. Is this about your {covers}?',
+    ],
+  },
+  {
+    match: /(?:)/,
+    lines: [
+      'Thanks for telling me, {name}. Can you share a little more, like when it happened and what you’d like to do next?',
+      'I hear you, {name}. Is this about the policy you have now, or something new?',
+      'Okay {name}, I’m with you. What would help most right now: your documents, a change to your policy, or a broker?',
+      'Got it, {name}. Is there something you’d like to change because of that, or were you just letting us know?',
+      'Ha, that’s a new one for me, {name}. How can I help with it on the insurance side?',
+      'Interesting, {name}. Before I go further, does this affect your {covers} at all?',
+    ],
+  },
+]
+
+/** Picks a line, but never the same one twice in a row. */
+function choose(lines: ReadonlyArray<string>, ctx: DecideContext): string {
+  const fresh = lines.filter((line) => ctx.lastReply === null || !ctx.lastReply.startsWith(line))
+  const from = fresh.length > 0 ? fresh : lines
+  return from[Math.min(from.length - 1, Math.floor(ctx.pick * from.length))] ?? ''
 }
 
 const isPrivateChannel = (channel: Channel) => channel === 'imessage'
@@ -223,6 +316,21 @@ function decideForAva(
   const code = YES_CODE.exec(text)?.[1]
   if (code !== undefined) return decideCode(request, code, ctx, reply)
 
+  if (request._tag === 'AwaitingCode') {
+    if (NEVER_MIND.test(text)) {
+      return reply('REQUEST_DROPPED', 'No problem, I dropped that request. Nothing was sent. The old code won’t work anymore.', { _tag: 'NoRequest' })
+    }
+    if (NEW_CODE.test(text)) {
+      return askForCode(request.summary, 'CODE_REPLACED', 'Here’s a new code. The old one won’t work anymore.', ctx, null)
+    }
+    if (BARE_YES.test(text)) {
+      return reply('CODE_MISSING', `Almost there! I need the code too, so I know it’s really you. Reply YES ${request.code}.`)
+    }
+  }
+
+  const change = CHANGES.find((c) => c.match.test(text))
+  if (change !== undefined) return askForCode(change.summary, 'REQUEST_STARTED', choose(change.openings, ctx), ctx, null)
+
   if (ADD_DRIVER.test(text)) {
     return reply(
       'REQUEST_STARTED',
@@ -238,7 +346,9 @@ function decideForAva(
     )
   }
 
-  return reply('SMALL_TALK', smallTalk(firstName(thread.customerName), text, ctx.pick))
+  const fill = (line: string) => line.replaceAll('{name}', firstName(thread.customerName)).replaceAll('{covers}', thread.policy.covers)
+  const lines = SMALL_TALK.find((t) => t.match.test(text))?.lines ?? []
+  return reply('SMALL_TALK', choose(lines.map(fill), ctx))
 }
 
 function askForCode(

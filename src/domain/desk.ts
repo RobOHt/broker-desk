@@ -348,10 +348,11 @@ export const customerMessage = (input: {
 
     // Mask first. Nothing below ever sees the real number.
     const masked = maskPii(input.body.trim())
+    const last = db.exec(`SELECT body FROM messages WHERE thread_id = ? AND sender = 'ava' ORDER BY seq DESC LIMIT 1`, thread.id)[0]?.body
     const decision = decideInbound(
       thread,
       { text: masked.text, pii: masked.found, channel: input.channel },
-      { now: date, newCode: randomCode(), newTicket: `CHG-${crypto.randomUUID().slice(0, 6).toUpperCase()}`, pick: Math.random() },
+      { now: date, newCode: randomCode(), newTicket: `CHG-${crypto.randomUUID().slice(0, 6).toUpperCase()}`, pick: Math.random(), lastReply: typeof last === 'string' ? last : null },
     )
 
     const say = (note: string | null) =>
