@@ -26,6 +26,9 @@ enum BottomBar {
 }
 
 extension View {
+    /// Content fades out under the bars instead of being cut by a line. Goes on every scrolling screen.
+    func softScrollEdges() -> some View { scrollEdgeEffectStyle(.soft, for: .all) }
+
     /// Pins a 48 pt bar to the bottom, lined up with the screen's corners. Content scrolls under it.
     func concentricBottomBar(@ViewBuilder _ bar: () -> some View) -> some View {
         modifier(ConcentricBottomBar(bar: bar()))
@@ -39,7 +42,6 @@ private struct ConcentricBottomBar<Bar: View>: ViewModifier {
     func body(content: Content) -> some View {
         let insets = BottomBar.insets(safeBottom: safeBottom)
         content
-            .scrollEdgeEffectStyle(.soft, for: .bottom)
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 bar
                     .accessibilityElement(children: .contain)

@@ -22,6 +22,7 @@ struct InboxScreen: View {
                 section("Active", all.filter { !$0.state.needsBroker && !desk.isMine($0.state) && $0.state != .optedOut })
                 section("Ended", all.filter { $0.state == .optedOut })
             }
+            .softScrollEdges()
             .overlay {
                 if all.isEmpty {
                     if query.isEmpty {

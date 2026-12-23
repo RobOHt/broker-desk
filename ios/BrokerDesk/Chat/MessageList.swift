@@ -35,6 +35,7 @@ struct MessageList<Footer: View>: View {
             .frame(maxWidth: 720)
             .frame(maxWidth: .infinity)
         }
+        .softScrollEdges()
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
         .animation(.smooth(duration: 0.25), value: view.thread.version)

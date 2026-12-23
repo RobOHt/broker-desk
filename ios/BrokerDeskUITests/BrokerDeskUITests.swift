@@ -94,6 +94,26 @@ final class BrokerDeskUITests: XCTestCase {
         shot("customer-answered")
     }
 
+    /// Pictures of each screen with content under its bars.
+    @MainActor func testScrolledScreens() throws {
+        let app = try launch("BD_BROKER")
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Ana Lee'")).firstMatch
+        XCTAssert(app.staticTexts["Waiting for a broker"].waitForExistence(timeout: 10))
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)))
+        shot("scrolled-inbox")
+        app.swipeUp()
+        row.tap()
+        XCTAssert(app.buttons["Details"].waitForExistence(timeout: 10))
+        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)))
+        shot("scrolled-chat")
+        app.buttons["Details"].tap()
+        XCTAssert(app.buttons["Done"].waitForExistence(timeout: 5))
+        app.swipeUp()
+        app.swipeUp()
+        shot("scrolled-details")
+    }
+
     @MainActor func testBrokerCutsAvaOffAndReplies() async throws {
         let app = try launch("BD_BROKER")
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Ana Lee'")).firstMatch
