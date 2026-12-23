@@ -1,13 +1,13 @@
 import * as stylex from '@stylexjs/stylex'
 import { useState } from 'react'
 import { LENSES, LENS_NAMES, type CallDetail, type Citation, type Flag, type FlagId, type Severity } from '../../domain/model'
-import { colors, radii } from '../../styles/tokens.stylex'
+import { colors, media, radii } from '../../styles/tokens.stylex'
 import { Badge, Banner, Button, Card, TextField, type Tone } from '../ui'
 
 const s = stylex.create({
   score: { fontSize: 40, fontWeight: 700, lineHeight: 1.1, margin: 0 },
   muted: { color: colors.muted, margin: 0, fontSize: 15 },
-  lenses: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12, margin: 0, marginTop: 14 },
+  lenses: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: { default: 12, [media.phone]: 6 }, margin: 0, marginTop: 14 },
   lens: { display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 14 },
   meter: { width: '100%', height: 12 },
   value: { margin: 0 },
@@ -25,7 +25,8 @@ const s = stylex.create({
   table: { display: 'grid', gridTemplateColumns: 'auto 1fr', columnGap: 12, rowGap: 4, margin: 0, marginBlock: 8, fontSize: 15 },
   term: { color: colors.muted },
   actions: { display: 'flex', flexWrap: 'wrap', alignItems: 'end', gap: 8, marginTop: 12 },
-  source: { fontSize: 14, color: colors.broker },
+  source: { display: 'inline-block', paddingBlock: { default: 2, [media.narrow]: 10 }, fontSize: 14, color: colors.broker },
+  note: { flexGrow: { default: 0, [media.phone]: 1 }, flexBasis: { default: 'auto', [media.phone]: '100%' } },
 })
 
 const SEVERITY: Record<Severity, { label: string; tone: Tone }> = {
@@ -70,7 +71,9 @@ function FlagCard(props: {
       )}
       {flag.status === 'open' ? (
         <div {...stylex.props(s.actions)}>
-          <TextField label="Note" maxLength={400} value={note} onChange={(e) => setNote(e.target.value)} />
+          <div {...stylex.props(s.note)}>
+            <TextField label="Note" maxLength={400} value={note} onChange={(e) => setNote(e.target.value)} />
+          </div>
           <Button kind="primary" onClick={() => props.onResolve(flag.id, 'fixed', note)}>Mark as fixed</Button>
           <Button onClick={() => props.onResolve(flag.id, 'overridden', note)}>Not a problem</Button>
         </div>

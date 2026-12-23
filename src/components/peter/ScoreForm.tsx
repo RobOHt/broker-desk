@@ -2,6 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { useState, type FormEvent } from 'react'
 import type { Input } from '../../domain/contract'
 import type { BoundSchedule } from '../../domain/model'
+import { media } from '../../styles/tokens.stylex'
 import { ALL_IN_ORDER, SAMPLE_CALLS } from '../../domain/peter/samples'
 import { Button, Card, Select, TextArea, TextField } from '../ui'
 
@@ -10,7 +11,8 @@ const s = stylex.create({
   row: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 },
   fieldset: { borderWidth: 0, margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 6 },
   legend: { fontSize: 14, fontWeight: 600, padding: 0, marginBottom: 6 },
-  check: { display: 'flex', gap: 8, alignItems: 'center' },
+  check: { display: 'flex', gap: 10, alignItems: 'center', minHeight: { default: 0, [media.narrow]: 44 } },
+  box: { width: 18, height: 18, flexShrink: 0, margin: 0 },
   buttons: { display: 'flex', gap: 8 },
 })
 
@@ -80,7 +82,7 @@ export function ScoreForm(props: { onScore: (input: Input<'scoreCall'>) => Promi
           onChange={(e) => setTranscript(e.target.value)}
         />
         <label {...stylex.props(s.check)}>
-          <input type="checkbox" checked={known} onChange={(e) => setKnown(e.target.checked)} />
+          <input type="checkbox" {...stylex.props(s.box)} checked={known} onChange={(e) => setKnown(e.target.checked)} />
           I know what is on the policy
         </label>
         {known && (
@@ -88,7 +90,7 @@ export function ScoreForm(props: { onScore: (input: Input<'scoreCall'>) => Promi
             <legend {...stylex.props(s.legend)}>Tick what is true</legend>
             {FACTS.map(([key, label]) => (
               <label key={key} {...stylex.props(s.check)}>
-                <input type="checkbox" checked={schedule[key]} onChange={(e) => setSchedule({ ...schedule, [key]: e.target.checked })} />
+                <input type="checkbox" {...stylex.props(s.box)} checked={schedule[key]} onChange={(e) => setSchedule({ ...schedule, [key]: e.target.checked })} />
                 {label}
               </label>
             ))}

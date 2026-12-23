@@ -1,12 +1,12 @@
 import * as stylex from '@stylexjs/stylex'
 import type { Broker, ThreadId, ThreadSummary } from '../../domain/model'
 import { SCENARIOS } from '../../domain/scenarios'
-import { colors, radii } from '../../styles/tokens.stylex'
+import { colors, media, radii } from '../../styles/tokens.stylex'
 import { Badge, Card } from '../ui'
 import { whoIsInCharge } from './labels'
 
 const s = stylex.create({
-  list: { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 360, overflowY: 'auto' },
+  list: { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 2, maxHeight: { default: 360, [media.narrow]: 'none' }, overflowY: 'auto' },
   item: {
     width: '100%',
     textAlign: 'left',

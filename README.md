@@ -15,7 +15,7 @@ Live: https://broker-desk.robinzhongsh2.workers.dev (no login)
 
 ## Try it
 
-Open the site, pick an example, press **Play all**. Each example sends real requests to the server, then shows what should be true at the end. You can also type your own messages. Dark mode follows your device setting.
+Open the site, pick an example, press **Play all**. Each example sends real requests to the server, then shows what should be true at the end. You can also type your own messages. Dark mode follows your device setting. On a phone you see one thing at a time, and the back button works.
 
 | Example | What it shows |
 | --- | --- |
@@ -101,3 +101,5 @@ There is a `Dockerfile` too. It has not been tested since the rewrite.
 - No CI yet. `npm run deploy` runs every check first.
 
 ![Call checker](docs/screenshots/call-checker.png)
+
+<img src="docs/screenshots/phone.png" width="300" alt="The same example on a phone">

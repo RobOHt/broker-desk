@@ -6,7 +6,7 @@ import { CHANNELS } from './labels'
 
 const s = stylex.create({
   form: { display: 'flex', flexDirection: 'column', gap: 10 },
-  row: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 10 },
+  row: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 10 },
   hint: { margin: 0, fontSize: 14 },
 })
 
@@ -41,8 +41,8 @@ export function Composer(props: {
       <form onSubmit={(e) => void send(e)} {...stylex.props(s.form)}>
         <div {...stylex.props(s.row)}>
           <Select label="Write as" value={from} onChange={(e) => setFrom(e.target.value === 'broker' ? 'broker' : 'customer')}>
-            <option value="customer">{thread.customerName} (customer)</option>
-            <option value="broker">{broker?.name ?? 'Broker'} (broker)</option>
+            <option value="customer">{thread.customerName.split(' ')[0]} (customer)</option>
+            <option value="broker">{broker?.name.split(' ')[0] ?? 'Broker'} (broker)</option>
           </Select>
           {from === 'customer' && (
             <Select label="Send by" value={channel} onChange={(e) => setChannel(TYPED.find((c) => c === e.target.value) ?? 'imessage')}>

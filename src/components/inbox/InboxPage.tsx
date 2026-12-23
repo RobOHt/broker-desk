@@ -1,13 +1,13 @@
 import * as stylex from '@stylexjs/stylex'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { SAM } from '../../domain/chats'
 import type { BrokerId, ThreadId, ThreadView, WorkspaceView } from '../../domain/model'
 import { SCENARIOS, type Driver, type Outcome } from '../../domain/scenarios'
 import { call, type Reply } from '../../lib/api'
 import { useLiveUpdates } from '../../lib/live'
-import { colors } from '../../styles/tokens.stylex'
+import { colors, media } from '../../styles/tokens.stylex'
 import { Shell } from '../Shell'
-import { Banner, Button, Card } from '../ui'
+import { BackLink, Button, Card, ErrorBar, type PageError } from '../ui'
 import { ApprovalCard } from './ApprovalCard'
 import { ChatList } from './ChatList'
 import { Composer } from './Composer'
@@ -16,17 +16,19 @@ import { ExampleList } from './ExampleList'
 import { ExamplePlayer } from './ExamplePlayer'
 import { SidePanel } from './SidePanel'
 
-const NARROW = '@media (max-width: 1080px)'
-
 const s = stylex.create({
   grid: {
     display: 'grid',
-    gridTemplateColumns: { default: '290px minmax(0, 1fr) 300px', [NARROW]: 'minmax(0, 1fr)' },
-    gap: 16,
+    gridTemplateColumns: { default: '290px minmax(0, 1fr) 300px', [media.narrow]: 'minmax(0, 1fr)' },
+    gap: { default: 16, [media.phone]: 12 },
     alignItems: 'start',
   },
-  column: { display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 },
-  middle: { order: { default: 0, [NARROW]: -1 } },
+  column: { display: 'flex', flexDirection: 'column', gap: { default: 16, [media.phone]: 12 }, minWidth: 0 },
+  middle: { order: { default: 0, [media.narrow]: -1 } },
+  wideOnly: { display: { default: 'flex', [media.narrow]: 'none' } },
+  // On a small screen the example and its chat fill the screen together.
+  stage: { minHeight: { default: 0, [media.narrow]: 'calc(100dvh - 100px)' } },
+  chat: { flexGrow: 1 },
   welcome: { fontSize: 18, marginBlock: 0 },
   small: { marginBlock: 14, color: colors.muted },
 })
@@ -35,12 +37,20 @@ type ThreadProcedure = 'getThread' | 'startScenario' | 'customerMessage' | 'take
 
 const toOutcome = (reply: Reply<ThreadProcedure>): Outcome => (reply.ok ? { ok: true, view: reply.data } : reply)
 
-export function InboxPage({ workspace }: { workspace: WorkspaceView }) {
+/** The open chat is in the address, so the back button and a reload do what people expect. */
+export function InboxPage(props: {
+  workspace: WorkspaceView
+  chatId: string | undefined
+  onChat: (id: string | undefined, options?: { replace: boolean }) => void
+}) {
+  const { workspace, chatId, onChat } = props
   const [threads, setThreads] = useState(workspace.threads)
-  const [view, setView] = useState<ThreadView | null>(null)
+  const [opened, setView] = useState<ThreadView | null>(null)
+  const view = chatId === undefined ? null : opened
   const [acting, setActing] = useState<BrokerId>(SAM)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<PageError | null>(null)
   const current = useRef<ThreadView | null>(null)
+  const chat = useRef<HTMLDivElement>(null)
 
   /** Every reply already contains the updated chat, so nothing is loaded twice. */
   const show = useCallback((next: ThreadView, open = false) => {
@@ -61,9 +71,39 @@ export function InboxPage({ workspace }: { workspace: WorkspaceView }) {
 
   const finish = async (reply: Promise<Reply<ThreadProcedure>>, open = false): Promise<boolean> => {
     const result = await reply
-    setError(result.ok ? null : result.message)
-    if (result.ok) show(result.data, open)
+    setError(result.ok ? null : { message: result.message, at: chatId })
+    if (result.ok) {
+      show(result.data, open)
+      if (open) onChat(result.data.thread.id, { replace: chatId !== undefined })
+    }
     return result.ok
+  }
+
+  useEffect(() => {
+    if (chatId === current.current?.thread.id) return
+    current.current = null
+    setView(null)
+    if (chatId === undefined) return
+    let stale = false
+    void call('getThread', { threadId: chatId as ThreadId }).then((reply) => {
+      if (stale) return
+      if (reply.ok) return show(reply.data, true)
+      setError({ message: reply.message, at: undefined })
+      onChat(undefined, { replace: true })
+    })
+    return () => {
+      stale = true
+    }
+  }, [chatId, onChat, show])
+
+  /** On a small screen the message box is below the chat. After sending, go back up to it. */
+  const say = async (reply: Promise<Reply<ThreadProcedure>>): Promise<boolean> => {
+    const ok = await finish(reply)
+    if (ok && chat.current !== null && chat.current.getBoundingClientRect().top < 0) {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+      chat.current.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+    return ok
   }
 
   const openThread = (threadId: ThreadId) => void finish(call('getThread', { threadId }), true)
@@ -104,17 +144,23 @@ export function InboxPage({ workspace }: { workspace: WorkspaceView }) {
 
   const scenario = view === null ? undefined : SCENARIOS.find((x) => x.id === view.thread.scenarioId)
   const pending = view?.approvals.find((a) => a.status === 'pending')
+  const owner = view !== null && {
+    brokers: workspace.brokers,
+    acting,
+    onTakeOver: () => void finish(call('takeOver', at(view, acting))),
+    onHandBack: () => void finish(call('handBack', at(view, acting))),
+  }
 
   return (
     <Shell connection={connection}>
       <div {...stylex.props(s.grid)}>
-        <div {...stylex.props(s.column)}>
+        <div {...stylex.props(s.column, chatId !== undefined && s.wideOnly)}>
           <ExampleList activeId={scenario?.id ?? null} onStart={start} />
           <ChatList threads={threads} brokers={workspace.brokers} activeId={view?.thread.id ?? null} onOpen={openThread} />
         </div>
         <div {...stylex.props(s.column, s.middle)}>
-          {error !== null && <Banner tone="bad">{error}</Banner>}
-          {view === null ? (
+          {owner === false && chatId !== undefined && <p role="status">Loading…</p>}
+          {owner === false && chatId === undefined && (
             <Card title="An AI and human brokers share the same chats">
               <p {...stylex.props(s.welcome)}>
                 Ava plays the AI. She can only talk while she is in charge. When a broker steps in, she has to stop, even halfway through a reply.
@@ -124,12 +170,18 @@ export function InboxPage({ workspace }: { workspace: WorkspaceView }) {
               </p>
               <Button kind="primary" onClick={() => start('takeover-while-typing')}>Show me: Sam takes over while Ava is typing</Button>
             </Card>
-          ) : (
+          )}
+          {owner !== false && (
             <>
+              <div {...stylex.props(s.column, s.stage)}>
+                <BackLink to="/">All examples</BackLink>
               {scenario !== undefined && (
                 <ExamplePlayer key={view.thread.id} scenario={scenario} view={view} driver={driver} onRestart={() => start(scenario.id)} />
               )}
-              <Conversation view={view} />
+                <div ref={chat} {...stylex.props(s.column, s.chat)}>
+                  <Conversation view={view} {...owner} />
+                </div>
+              </div>
               {pending !== undefined && (
                 <ApprovalCard
                   key={pending.id}
@@ -147,23 +199,15 @@ export function InboxPage({ workspace }: { workspace: WorkspaceView }) {
                 view={view}
                 brokers={workspace.brokers}
                 acting={acting}
-                onCustomer={(channel, body) => finish(call('customerMessage', { threadId: view.thread.id, channel, body }))}
-                onBroker={(body) => finish(call('brokerReply', { ...at(view, acting), body }))}
+                onCustomer={(channel, body) => say(call('customerMessage', { threadId: view.thread.id, channel, body }))}
+                onBroker={(body) => say(call('brokerReply', { ...at(view, acting), body }))}
               />
             </>
           )}
         </div>
-        {view !== null && (
-          <SidePanel
-            view={view}
-            brokers={workspace.brokers}
-            acting={acting}
-            onActing={setActing}
-            onTakeOver={() => void finish(call('takeOver', at(view, acting)))}
-            onHandBack={() => void finish(call('handBack', at(view, acting)))}
-          />
-        )}
+        {owner !== false && <SidePanel view={view} onActing={setActing} {...owner} />}
       </div>
+      <ErrorBar error={error} at={chatId} onClose={() => setError(null)} />
     </Shell>
   )
 }

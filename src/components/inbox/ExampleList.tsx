@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { SCENARIOS, type Scenario } from '../../domain/scenarios'
-import { colors, radii } from '../../styles/tokens.stylex'
+import { colors, media, radii } from '../../styles/tokens.stylex'
 import { Card } from '../ui'
 
 const s = stylex.create({
@@ -14,6 +14,7 @@ const s = stylex.create({
     borderRadius: radii.small,
     paddingInline: 10,
     paddingBlock: 9,
+    minHeight: { default: 40, [media.narrow]: 44 },
     cursor: 'pointer',
     fontSize: 15,
     backgroundColor: { default: 'transparent', ':hover': colors.subtle },

@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { Link, useRouter } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
 import type { Connection } from '../lib/live'
-import { colors, radii } from '../styles/tokens.stylex'
+import { colors, media, radii } from '../styles/tokens.stylex'
 import { Badge, Button, Card } from './ui'
 
 const s = stylex.create({
@@ -10,19 +10,22 @@ const s = stylex.create({
     display: 'flex',
     flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 16,
-    paddingInline: 20,
-    paddingBlock: 12,
+    gap: { default: 16, [media.phone]: 8 },
+    paddingInline: { default: 20, [media.phone]: 8 },
+    paddingBlock: { default: 12, [media.phone]: 8 },
     backgroundColor: colors.surface,
     borderBottomWidth: 1,
     borderBottomStyle: 'solid',
     borderBottomColor: colors.border,
   },
-  brand: { fontSize: 18, fontWeight: 700 },
-  nav: { display: 'flex', gap: 4, flexGrow: 1 },
+  brand: { fontSize: 18, fontWeight: 700, display: { default: 'inline', [media.phone]: 'none' } },
+  nav: { display: 'flex', gap: { default: 4, [media.phone]: 0 }, flexGrow: 1 },
   link: {
-    paddingInline: 12,
-    paddingBlock: 8,
+    display: 'flex',
+    alignItems: 'center',
+    minHeight: 44,
+    whiteSpace: 'nowrap',
+    paddingInline: { default: 12, [media.phone]: 9 },
     borderRadius: radii.small,
     color: colors.muted,
     fontWeight: 600,
@@ -30,7 +33,7 @@ const s = stylex.create({
     backgroundColor: { default: 'transparent', ':hover': colors.subtle },
   },
   active: { color: colors.accent, backgroundColor: colors.accentSoft },
-  main: { maxWidth: 1440, marginInline: 'auto', padding: 20 },
+  main: { maxWidth: 1440, marginInline: 'auto', padding: { default: 20, [media.phone]: 12 } },
   center: { maxWidth: 480, marginInline: 'auto', marginBlock: 60 },
   text: { marginTop: 0 },
 })
@@ -50,7 +53,7 @@ export function Shell({ children, connection }: { children: ReactNode; connectio
         <span {...stylex.props(s.brand)}>BrokerDesk</span>
         <nav aria-label="Pages" {...stylex.props(s.nav)}>
           {LINKS.map((link) => (
-            <Link key={link.to} to={link.to} activeOptions={{ exact: true }} activeProps={stylex.props(s.link, s.active)} inactiveProps={stylex.props(s.link)}>
+            <Link key={link.to} to={link.to} activeOptions={{ exact: true, includeSearch: false }} activeProps={stylex.props(s.link, s.active)} inactiveProps={stylex.props(s.link)}>
               {link.label}
             </Link>
           ))}

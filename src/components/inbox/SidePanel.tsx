@@ -1,8 +1,9 @@
 import * as stylex from '@stylexjs/stylex'
-import type { Broker, BrokerId, RequestState, ThreadView } from '../../domain/model'
+import type { BrokerId, RequestState, ThreadView } from '../../domain/model'
 import { colors } from '../../styles/tokens.stylex'
-import { Badge, Button, Card, Select, type Tone } from '../ui'
+import { Badge, Card, Select, type Tone } from '../ui'
 import { whoIsInCharge } from './labels'
+import { OwnerButton, type OwnerActions } from './OwnerButton'
 
 const s = stylex.create({
   column: { display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 },
@@ -39,18 +40,9 @@ function requestText(request: RequestState): string | null {
   }
 }
 
-export function SidePanel(props: {
-  view: ThreadView
-  brokers: ReadonlyArray<Broker>
-  acting: BrokerId
-  onActing: (id: BrokerId) => void
-  onTakeOver: () => void
-  onHandBack: () => void
-}) {
-  const { thread, events } = props.view
-  const who = whoIsInCharge(thread.state, props.brokers)
-  const me = props.brokers.find((b) => b.id === props.acting)
-  const mine = thread.state._tag === 'BrokerHandling' && thread.state.brokerId === props.acting
+export function SidePanel({ view, onActing, ...owner }: OwnerActions & { view: ThreadView; onActing: (id: BrokerId) => void }) {
+  const { thread, events } = view
+  const who = whoIsInCharge(thread.state, owner.brokers)
   const request = requestText(thread.request)
 
   return (
@@ -62,21 +54,17 @@ export function SidePanel(props: {
           <div {...stylex.props(s.actions)}>
             <Select
               label="You are"
-              value={props.acting}
+              value={owner.acting}
               onChange={(e) => {
-                const next = props.brokers.find((b) => b.id === e.target.value)
-                if (next !== undefined) props.onActing(next.id)
+                const next = owner.brokers.find((b) => b.id === e.target.value)
+                if (next !== undefined) onActing(next.id)
               }}
             >
-              {props.brokers.map((b) => (
+              {owner.brokers.map((b) => (
                 <option key={b.id} value={b.id}>{b.name}, {b.role}</option>
               ))}
             </Select>
-            {mine ? (
-              <Button onClick={props.onHandBack}>Give back to Ava</Button>
-            ) : (
-              <Button kind="primary" onClick={props.onTakeOver}>Take over as {me?.name.split(' ')[0]}</Button>
-            )}
+            <OwnerButton state={thread.state} {...owner} />
           </div>
         )}
       </Card>

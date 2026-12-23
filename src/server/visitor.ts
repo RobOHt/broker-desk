@@ -4,6 +4,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 /**
  * No login, so every visitor gets a private copy instead. The id is random, lives
  * in a cookie scripts can't read, and can't be set through the URL.
+ * Lax, not Strict: with Strict, opening the site from an email link would look like a
+ * first visit and replace the copy. Other sites still can't POST (see checkRequest).
  */
 export function visitorFrom(request: Request): string | null {
   for (const part of (request.headers.get('cookie') ?? '').split(';')) {
@@ -15,7 +17,7 @@ export function visitorFrom(request: Request): string | null {
 
 export function visitorCookie(url: URL): string {
   const secure = url.protocol === 'https:' ? '; Secure' : ''
-  return `${COOKIE}=${crypto.randomUUID()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${secure}`
+  return `${COOKIE}=${crypto.randomUUID()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secure}`
 }
 
 /** Checks that need no database. Null means the request may continue. */

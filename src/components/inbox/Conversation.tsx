@@ -1,13 +1,31 @@
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useRef } from 'react'
 import type { Draft, Message, ThreadView } from '../../domain/model'
-import { colors, radii } from '../../styles/tokens.stylex'
+import { colors, media, radii } from '../../styles/tokens.stylex'
 import { Card } from '../ui'
-import { CHANNELS } from './labels'
+import { CHANNELS, whoIsInCharge } from './labels'
+import { OwnerButton, type OwnerActions } from './OwnerButton'
 
 const s = stylex.create({
-  log: { display: 'flex', flexDirection: 'column', gap: 10, minHeight: 260, maxHeight: 520, overflowY: 'auto', padding: 2 },
-  row: { display: 'flex', flexDirection: 'column', maxWidth: '80%' },
+  card: { display: 'flex', flexDirection: 'column', flexGrow: 1 },
+  head: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 10 },
+  title: { fontSize: 15, fontWeight: 650, margin: 0 },
+  // The side panel says this on a wide screen. On a small one it is too far down.
+  small: { display: { default: 'none', [media.narrow]: 'block' } },
+  action: { flexShrink: 0, whiteSpace: 'nowrap' },
+  status: { margin: 0, fontSize: 14, color: colors.muted },
+  log: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 10,
+    minHeight: { default: 260, [media.narrow]: 170 },
+    maxHeight: { default: 520, [media.narrow]: 'none' },
+    flexGrow: 1,
+    flexBasis: { default: 'auto', [media.narrow]: 0 },
+    overflowY: 'auto',
+    padding: 2,
+  },
+  row: { display: 'flex', flexDirection: 'column', maxWidth: { default: '80%', [media.phone]: '88%' } },
   left: { alignSelf: 'flex-start', alignItems: 'flex-start' },
   right: { alignSelf: 'flex-end', alignItems: 'flex-end' },
   name: { fontSize: 13, color: colors.muted, marginBottom: 2 },
@@ -62,14 +80,26 @@ function UnsentReply({ draft }: { draft: Draft }) {
   )
 }
 
-export function Conversation({ view }: { view: ThreadView }) {
+export function Conversation({ view, ...owner }: OwnerActions & { view: ThreadView }) {
   const log = useRef<HTMLDivElement>(null)
   const items = timeline(view)
+  const { customerName, state, version } = view.thread
   useEffect(() => {
     log.current?.scrollTo({ top: log.current.scrollHeight })
   }, [view])
   return (
-    <Card title={`Chat with ${view.thread.customerName}`}>
+    <Card style={s.card}>
+      <div {...stylex.props(s.head)}>
+        <div>
+          <h2 {...stylex.props(s.title)}>Chat with {customerName}</h2>
+          <p {...stylex.props(s.status, s.small)}>
+            In charge: <strong>{whoIsInCharge(state, owner.brokers).name}</strong>. Version {version}.
+          </p>
+        </div>
+        <div {...stylex.props(s.small, s.action)}>
+          <OwnerButton state={state} {...owner} />
+        </div>
+      </div>
       <div ref={log} role="log" aria-label="Messages" tabIndex={0} {...stylex.props(s.log)}>
         {items.map((item) =>
           item.kind === 'message' ? <Bubble key={item.message.id} message={item.message} /> : <UnsentReply key={item.draft.id} draft={item.draft} />,
