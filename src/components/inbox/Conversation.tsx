@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Draft, Message, ThreadView } from '../../domain/model'
 import { colors, media, radii } from '../../styles/tokens.stylex'
 import { Card } from '../ui'
@@ -69,12 +69,44 @@ function Bubble({ message }: { message: Message }) {
   )
 }
 
-function UnsentReply({ draft }: { draft: Draft }) {
+/** Time since this reply first showed up here. Uses only this device's clock, so a wrong clock can't break it. */
+function useElapsed(active: boolean): number {
+  const [elapsed, setElapsed] = useState(0)
+  useEffect(() => {
+    if (!active) return
+    const start = performance.now()
+    const timer = setInterval(() => setElapsed(performance.now() - start), 60)
+    return () => clearInterval(timer)
+  }, [active])
+  return elapsed
+}
+
+/** Thinks for the first third, then types. The server alone decides if the reply is sent. */
+function UnsentReply({ draft, cutOff }: { draft: Draft; cutOff: boolean }) {
+  const row = useRef<HTMLDivElement>(null)
   const blocked = draft.status === 'blocked'
+  const elapsed = useElapsed(!blocked && !cutOff)
+  const total = Date.parse(draft.dueAt) - Date.parse(draft.createdAt)
+  const progress = Math.min(1, Math.max(0, (elapsed / total - 0.33) / 0.6))
+  const typed = draft.body.slice(0, Math.floor(progress * draft.body.length))
+  useEffect(() => {
+    const log = row.current?.parentElement
+    log?.scrollTo({ top: log.scrollHeight })
+  }, [typed.length])
+
+  const label = blocked
+    ? 'Ava (AI) · Blocked, never sent'
+    : cutOff
+      ? 'Ava (AI) · Cut off'
+      : typed === ''
+        ? 'Ava (AI) is thinking…'
+        : 'Ava (AI) is typing…'
   return (
-    <div {...stylex.props(s.row, s.right)}>
-      <span {...stylex.props(s.name, blocked && s.blockedName)}>{blocked ? 'Ava (AI) · Blocked, never sent' : 'Ava (AI) is typing…'}</span>
-      <div {...stylex.props(s.bubble, blocked ? s.blocked : s.typing)}>{draft.body}</div>
+    <div ref={row} {...stylex.props(s.row, s.right)}>
+      <span {...stylex.props(s.name, (blocked || cutOff) && s.blockedName)}>{label}</span>
+      <div aria-hidden={!blocked} {...stylex.props(s.bubble, blocked ? s.blocked : s.typing)}>
+        {blocked ? draft.body : typed === '' ? '• • •' : `${typed}${cutOff ? '' : '▍'}`}
+      </div>
       {draft.blockedReason !== null && <span {...stylex.props(s.note)}>{draft.blockedReason}</span>}
     </div>
   )
@@ -102,7 +134,7 @@ export function Conversation({ view, ...owner }: OwnerActions & { view: ThreadVi
       </div>
       <div ref={log} role="log" aria-label="Messages" tabIndex={0} {...stylex.props(s.log)}>
         {items.map((item) =>
-          item.kind === 'message' ? <Bubble key={item.message.id} message={item.message} /> : <UnsentReply key={item.draft.id} draft={item.draft} />,
+          item.kind === 'message' ? <Bubble key={item.message.id} message={item.message} /> : <UnsentReply key={item.draft.id} draft={item.draft} cutOff={state._tag !== 'AvaHandling'} />,
         )}
       </div>
     </Card>

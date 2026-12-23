@@ -46,7 +46,7 @@ export function makeDesk() {
     return run(Desk.startScenario({ scenarioId: scenario.id }))
   }
   const finishTyping = () => {
-    now += Desk.TYPING_MS + 1
+    now += Desk.OPEN_CHAT_TYPING_MS + 1
     return run(Desk.settleDrafts)
   }
 

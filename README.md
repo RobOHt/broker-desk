@@ -44,7 +44,7 @@ AvaHandling | NeedsBroker { reason } | BrokerHandling { brokerId } | OptedOut { 
 
 1. A customer message arrives. [`decide.ts`](src/domain/decide.ts) checks STOP first, then who is in charge, then everything else. If Ava is not in charge, nothing after that point can make her reply.
 2. If Ava may reply, a draft is saved with the chat's current version. It is not sent yet.
-3. 3.5 seconds later a Durable Object alarm picks the draft up. It sends only if Ava is **still** in charge and the version is unchanged. If not, the draft is marked blocked, with the reason.
+3. 3.5 seconds later (9 in the open chats, so you have time to step in) a Durable Object alarm picks the draft up. It sends only if Ava is **still** in charge and the version is unchanged. If not, the draft is marked blocked, with the reason.
 
 Each command is one SQLite transaction. A refused command changes nothing except the history, which records the refusal. Database triggers stop history rows from being edited or deleted.
 

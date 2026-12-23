@@ -15,7 +15,7 @@ describe('a reply that is already on its way', () => {
     const desk = makeDesk()
     const chat = await desk.open('owen_new')
     const typing = await desk.run(desk.customer(chat, 'Can you send me my documents?'))
-    desk.tick(Desk.TYPING_MS + 1)
+    desk.tick(Desk.OPEN_CHAT_TYPING_MS + 1)
 
     const settled = await Effect.runPromise(
       desk.ready(
@@ -47,7 +47,7 @@ describe('a reply that is already on its way', () => {
     const desk = makeDesk()
     const chat = await desk.open('owen_new')
     await desk.run(desk.customer(chat, 'Can you send me my documents?'))
-    desk.tick(Desk.TYPING_MS + 1)
+    desk.tick(Desk.OPEN_CHAT_TYPING_MS + 1)
     await desk.run(Effect.all([Desk.settleDrafts, Desk.settleDrafts], { concurrency: 'unbounded' }))
     expect(avaMessages(await desk.read(chat))).toBe(avaMessages(chat) + 1)
   })

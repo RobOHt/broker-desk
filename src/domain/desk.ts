@@ -35,6 +35,8 @@ import { SCHEMA, SqlDb, type SqlExecutor, type SqlRow } from './sql'
 
 /** How long Ava "types" before her reply goes out. Long enough to click Take over. */
 export const TYPING_MS = 3500
+/** Slower in the open chats, so a person has time to step in. */
+export const OPEN_CHAT_TYPING_MS = 9000
 export const MAX_THREADS = 80
 const MAX_MESSAGES_PER_THREAD = 200
 
@@ -349,7 +351,7 @@ export const customerMessage = (input: {
     const decision = decideInbound(
       thread,
       { text: masked.text, pii: masked.found, channel: input.channel },
-      { now: date, newCode: randomCode(), newTicket: `CHG-${crypto.randomUUID().slice(0, 6).toUpperCase()}` },
+      { now: date, newCode: randomCode(), newTicket: `CHG-${crypto.randomUUID().slice(0, 6).toUpperCase()}`, pick: Math.random() },
     )
 
     const say = (note: string | null) =>
@@ -412,7 +414,7 @@ export const customerMessage = (input: {
           input.channel,
           decision.body,
           saved.version,
-          new Date(date.getTime() + TYPING_MS).toISOString(),
+          new Date(date.getTime() + (thread.scenarioId === null ? OPEN_CHAT_TYPING_MS : TYPING_MS)).toISOString(),
           now,
         )
         log(decision.event, decision.note ?? 'Ava is writing a reply.', saved)

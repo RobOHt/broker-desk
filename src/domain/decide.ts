@@ -57,6 +57,8 @@ export interface DecideContext {
   readonly now: Date
   readonly newCode: string
   readonly newTicket: string
+  /** 0 to 1. Picks one of the small-talk lines. */
+  readonly pick: number
 }
 
 /* `Silent` has no reply field, so a silent outcome cannot carry a message. */
@@ -89,6 +91,30 @@ const COVERAGE =
   /\b(?:am\s+i\s+(?:\w+\s+)?covered|are\s+we\s+(?:\w+\s+)?covered|will\s+(?:i|we|it|that)\s+be\s+covered|is\s+.{1,40}\s+covered|(?:does|do|will)\s+(?:my|the|this)\s+(?:policy|insurance)\s+cover|should\s+(?:i|we)\s+(?:add|drop|get|buy|increase|lower|raise|remove)|(?:do|would)\s+you\s+recommend|what\s+limit|bind\s+(?:it|coverage|tonight|now|today)|add\s+(?:overland|flood|sewer|collision|comprehensive|earthquake)|am\s+i\s+eligible)\b/i
 const ADD_DRIVER = /\badd\b.{1,60}\b(?:driver|(?:car|auto)\s*(?:insurance|policy)?|policy)\b/i
 const DOCUMENTS = /\b(?:documents?|paperwork|pink\s+(?:card|slip)|proof\s+of\s+insurance|copy\s+of\s+my\s+policy)\b/i
+
+const GREETING = /^\s*(?:hi|hello|hey|yo|good\s+(?:morning|afternoon|evening))\b.{0,20}$/i
+const THANKS = /\b(?:thanks|thank\s+you|thx|cheers)\b/i
+
+/** Scripted small talk for anything the rules above don't know. No line promises coverage or an action. */
+function smallTalk(name: string, text: string, pick: number): string {
+  const lines = GREETING.test(text)
+    ? [
+        `Hi ${name}! I can help you add a driver, get your documents, or reach a broker. What do you need today?`,
+        `Hello ${name}, good to hear from you. Tell me what’s going on and I’ll point you the right way.`,
+      ]
+    : THANKS.test(text)
+      ? [
+          `You’re welcome, ${name}. Is there anything else you want to ask about while we’re here?`,
+          `Happy to help, ${name}. If something else comes up, just message me here any time.`,
+        ]
+      : [
+          `Thanks for telling me, ${name}. Can you share a little more, like when it happened and what you’d like to do next?`,
+          `I hear you, ${name}. Let me make sure I understand. Is this about the policy you have now, or something new?`,
+          `Good question, ${name}. I can help with the simple parts, and a licensed broker can step in for advice about coverage.`,
+          `Okay ${name}, I’m with you. What would help most right now: your documents, a change to your policy, or a broker?`,
+        ]
+  return lines[Math.min(lines.length - 1, Math.floor(pick * lines.length))] ?? ''
+}
 
 const isPrivateChannel = (channel: Channel) => channel === 'imessage'
 const firstName = (name: string) => name.split(' ')[0] ?? name
@@ -212,10 +238,7 @@ function decideForAva(
     )
   }
 
-  return reply(
-    'NOTE_TAKEN',
-    `Thanks ${firstName(thread.customerName)}, I added that to your file. If you want advice about coverage, I’ll bring in a licensed broker.`,
-  )
+  return reply('SMALL_TALK', smallTalk(firstName(thread.customerName), text, ctx.pick))
 }
 
 function askForCode(
