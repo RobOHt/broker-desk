@@ -106,9 +106,14 @@ export const Draft = Schema.Struct({
   channel: Channel,
   body: Schema.String,
   baseVersion: Schema.Int,
-  status: Schema.Literals(['typing', 'sent', 'blocked']),
+  /* `thinking` means the AI has not answered yet, so there is no text. */
+  status: Schema.Literals(['thinking', 'typing', 'sent', 'blocked']),
   blockedReason: Schema.NullOr(Schema.String),
   dueAt: Schema.String,
+  /* When the text was ready. Null for scripted replies, which are ready at once. */
+  writingAt: Schema.NullOr(Schema.String),
+  /* Who wrote the text, for example "Written by Claude Haiku 5.5". Null in the examples. */
+  source: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   settledAt: Schema.NullOr(Schema.String),
 })

@@ -1,4 +1,24 @@
 const COOKIE = 'bd_visitor'
+/** Set by the server on every request, so a value sent by a browser is always replaced. */
+export const NETWORK_HEADER = 'x-visitor-network'
+
+/** A short daily fingerprint of the network address. The address itself is never stored. */
+export async function networkOf(request: Request): Promise<string> {
+  const address = request.headers.get('cf-connecting-ip') ?? 'local'
+  const day = new Date().toISOString().slice(0, 10)
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`broker-desk ${day} ${networkPart(address)}`))
+  return [...new Uint8Array(hash).slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** One home gets a whole IPv6 /64, so only that part counts. */
+function networkPart(address: string): string {
+  if (!address.includes(':')) return address
+  const [head = '', tail] = address.split('::')
+  const left = head === '' ? [] : head.split(':')
+  const right = tail === undefined || tail === '' ? [] : tail.split(':')
+  const zeros = tail === undefined ? 0 : Math.max(0, 8 - left.length - right.length)
+  return [...left, ...Array<string>(zeros).fill('0'), ...right].slice(0, 4).join(':')
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 /**

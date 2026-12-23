@@ -9,7 +9,8 @@ Live: https://broker-desk.robinzhongsh2.workers.dev (no login)
 ## What is real and what is not
 
 - **Real:** the rules about who may send, the timed replies, the database, the live updates, the history.
-- **Scripted:** Ava's lines. There is no AI model in this repo. The demo is about what stops her, so what she says is fixed.
+- **Real AI:** Ava in the open chats. Claude Haiku 5.5, called through OpenRouter.
+- **Scripted:** Ava's lines in the 12 examples, so they play the same way every time. The script is also her backup when the AI is down, slow, over budget, or writes something it should not.
 - **Fixed rules:** Peter, the call checker, uses 13 text rules. No AI model there either.
 - **Made up:** every person, policy and licence number. Nothing connects to a real carrier, phone line or broker system.
 
@@ -44,7 +45,19 @@ AvaHandling | NeedsBroker { reason } | BrokerHandling { brokerId } | OptedOut { 
 
 1. A customer message arrives. [`decide.ts`](src/domain/decide.ts) checks STOP first, then who is in charge, then everything else. If Ava is not in charge, nothing after that point can make her reply.
 2. If Ava may reply, a draft is saved with the chat's current version. It is not sent yet.
-3. 3.5 seconds later (9 in the open chats, so you have time to step in) a Durable Object alarm picks the draft up. It sends only if Ava is **still** in charge and the version is unchanged. If not, the draft is marked blocked, with the reason.
+3. 3.5 seconds later (7 to 9 in the open chats, so you have time to step in) a Durable Object alarm picks the draft up. It sends only if Ava is **still** in charge and the version is unchanged. If not, the draft is marked blocked, with the reason.
+
+### Where the AI fits
+
+The AI understands and words things. It does not decide who may speak, and it cannot file anything.
+
+1. The rules go first: STOP, who is in charge, asking for a person, coverage questions, private numbers, YES codes. For those the AI is never asked.
+2. For everything else the AI picks one action from a list of six and may write one short reply ([`ava-ai.ts`](src/domain/ava-ai.ts)). It is shown hidden numbers and hidden codes, never the real ones.
+3. Code checks its answer. If it promises coverage, gives a price, or says something was done, it is thrown away.
+4. The draft still goes through the same check at send time. Taking over while she is thinking blocks her too.
+5. After 8 seconds without an answer, the script replies. The history says who wrote each reply and why.
+
+Because the site is public and I pay for each answer, there are limits: 60 answers per visitor and 200 per network each day, 2,000 for the whole site (about $0.30), and a hard limit on the key itself. After a limit, Ava uses her script.
 
 Each command is one SQLite transaction. A refused command changes nothing except the history, which records the refusal. Database triggers stop history rows from being edited or deleted.
 
@@ -55,6 +68,9 @@ Each visitor gets a private copy of the demo through a random HttpOnly cookie. T
 | [`src/domain/decide.ts`](src/domain/decide.ts) | Every rule about who may do what. Pure functions |
 | [`src/domain/desk.ts`](src/domain/desk.ts) | The commands, one transaction each |
 | [`src/domain/peter/`](src/domain/peter) | Call checker: rules, scoring, sample calls |
+| [`src/domain/ava-ai.ts`](src/domain/ava-ai.ts) | What the AI is asked, and the check on its answer |
+| [`src/server/ava-client.ts`](src/server/ava-client.ts) | The call to the AI. Every failure comes back as a value |
+| [`src/server/ai-budget.ts`](src/server/ai-budget.ts) | Daily limits on AI answers |
 | [`src/server/durable-object.ts`](src/server/durable-object.ts) | Storage, alarm, live updates |
 | [`src/server.ts`](src/server.ts) | HTTP checks: method, origin, cookie, size |
 
@@ -69,7 +85,22 @@ npm run check   # types, lint, tests, build
 - **Scenarios:** all 12 examples, checked at the end of each.
 - **Ownership:** 300 random sequences of messages, takeovers, hand backs and STOPs. Ava must never send while she is not in charge.
 - **Takeover mid-reply:** Ava's reply is paused in flight, a broker takes over, then the reply resumes and must be blocked.
+- **AI:** 200 random orders of messages, AI answers, AI failures and takeovers. Also late, repeated, badly formatted and rule-breaking answers. These use a fake AI, so they are free and always the same.
 - **Failure:** a crash in the middle of a command leaves nothing half saved.
+
+### How good is the AI?
+
+`npm run eval` asks the real model about 22 messages, such as "we traded the Civic in for a RAV4". I compared five models with the same instructions before choosing:
+
+| Model | Right action | Typical wait | Cost of 1,000 answers |
+| --- | --- | --- | --- |
+| **Claude Haiku 5.5** | 22, 22 and 21 of 22 | 1.2 s | $0.14 |
+| Mistral 5 Flash | 22 of 22 | 1.6 s | $0.11 |
+| Gemini 3.5 Flash Lite | 21 of 22 | 0.8 s | $0.25 |
+| GPT-6 Luna | 20 of 20, then rate limited | 0.9 s | $0.08 |
+| DeepSeek V4.1 Flash | 19 of 22 | 0.6 s | $0.02 |
+
+I wrote the messages and the right answers myself, and ran each model one to three times. It shows whether something got worse. It does not prove she understands every customer. The word check in step 3 is a list of patterns, so a new way of saying "you're covered" could get past it.
 
 ### How good is the call checker?
 
@@ -90,12 +121,16 @@ npm install
 npm run dev     # http://localhost:3000
 ```
 
+For the real AI, put `OPENROUTER_API_KEY=...` in a file called `.env`. Without it, everything still works and Ava uses her script.
+
 There is a `Dockerfile` too. It has not been tested since the rewrite.
 
 ## Known gaps
 
 - No login. Anyone can act as any broker inside their own copy. A real version needs accounts and licence checks.
-- No limit on how many copies one person can create.
+- One person can still create many copies by clearing cookies. Requests are limited to 600 a minute per network.
+- Messages in the open chats go to OpenRouter and an AI provider. The request only allows providers that do not collect the data, but this is a demo, so don't type anything private.
+- No real text messages. The channels are labels.
 - Only Ontario driver's licence and payment card formats are hidden.
 - The page loads its data in the browser, not on the server.
 - No CI yet. `npm run deploy` runs every check first.

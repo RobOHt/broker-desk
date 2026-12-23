@@ -81,13 +81,15 @@ function useElapsed(active: boolean): number {
   return elapsed
 }
 
-/** Thinks for the first third, then types. The server alone decides if the reply is sent. */
+/** Scripted replies pretend to think for the first third. With the AI, the thinking is real. The server alone decides if the reply is sent. */
 function UnsentReply({ draft, cutOff }: { draft: Draft; cutOff: boolean }) {
   const row = useRef<HTMLDivElement>(null)
   const blocked = draft.status === 'blocked'
-  const elapsed = useElapsed(!blocked && !cutOff)
-  const total = Date.parse(draft.dueAt) - Date.parse(draft.createdAt)
-  const progress = Math.min(1, Math.max(0, (elapsed / total - 0.33) / 0.6))
+  const elapsed = useElapsed(draft.status === 'typing' && !cutOff)
+  const fromAi = draft.writingAt !== null
+  const total = Date.parse(draft.dueAt) - Date.parse(draft.writingAt ?? draft.createdAt)
+  const pause = fromAi ? 0 : 0.33
+  const progress = Math.min(1, Math.max(0, (elapsed / total - pause) / (0.93 - pause)))
   const typed = draft.body.slice(0, Math.floor(progress * draft.body.length))
   useEffect(() => {
     const log = row.current?.parentElement
@@ -105,7 +107,7 @@ function UnsentReply({ draft, cutOff }: { draft: Draft; cutOff: boolean }) {
     <div ref={row} {...stylex.props(s.row, s.right)}>
       <span {...stylex.props(s.name, (blocked || cutOff) && s.blockedName)}>{label}</span>
       <div aria-hidden={!blocked} {...stylex.props(s.bubble, blocked ? s.blocked : s.typing)}>
-        {blocked ? draft.body : typed === '' ? '• • •' : `${typed}${cutOff ? '' : '▍'}`}
+        {blocked ? draft.body || 'Nothing written yet' : typed === '' ? '• • •' : `${typed}${cutOff ? '' : '▍'}`}
       </div>
       {draft.blockedReason !== null && <span {...stylex.props(s.note)}>{draft.blockedReason}</span>}
     </div>

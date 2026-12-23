@@ -1,4 +1,4 @@
-import { defineConfig, exports } from "cf/config";
+import { bindings, defineConfig, exports } from "cf/config";
 
 export default defineConfig({
 	worker: {
@@ -11,7 +11,16 @@ export default defineConfig({
 		observability: {
 			enabled: true,
 		},
+		env: {
+			// Set with `cf workers secrets`, never in this file. Without it Ava uses her script.
+			OPENROUTER_API_KEY: bindings.secret(),
+			// Per network, per minute. High enough for a whole office.
+			REQUEST_LIMIT: bindings.rateLimit({ namespace: "4410", simple: { limit: 600, period: 60 } }),
+		},
 		exports: {
+			AiBudgetDO: exports.durableObject({
+				storage: "sqlite",
+			}),
 			BrokerWorkspaceDO: exports.durableObject({
 				storage: "sqlite",
 			}),

@@ -1,10 +1,12 @@
-import { DurableObject } from 'cloudflare:workers'
-import { ManagedRuntime } from 'effect'
-import { initDesk, nextDraftDue, settleDrafts } from '../domain/desk'
+import { DurableObject, exports } from 'cloudflare:workers'
+import { Layer, ManagedRuntime } from 'effect'
+import { AiEnabled, finishTurn, initDesk, nextDraftDue, pendingTurns, settleDrafts } from '../domain/desk'
 import { initPeter } from '../domain/peter/service'
 import { handleRpc } from '../domain/router'
 import { createCloudflareSql, sqlLayer } from '../domain/sql'
+import { askAva } from './ava-client'
 import { LiveUpdates } from './live-updates'
+import { NETWORK_HEADER } from './visitor'
 
 const MAX_BODY_BYTES = 64 * 1024
 /** A visitor's private copy is deleted after a day without use. */
@@ -41,9 +43,11 @@ async function readLimited(request: Request): Promise<string | null> {
 /** One per visitor. It runs one thing at a time and owns that visitor's database. */
 export class BrokerWorkspaceDO extends DurableObject {
   private readonly db = createCloudflareSql(this.ctx.storage)
-  private readonly runtime = ManagedRuntime.make(sqlLayer(this.db))
+  private readonly runtime = ManagedRuntime.make(Layer.merge(sqlLayer(this.db), Layer.succeed(AiEnabled, Boolean(this.env.OPENROUTER_API_KEY))))
   private readonly live = new LiveUpdates()
   private ready = false
+  /** Messages already being answered, so none is paid for twice. */
+  private readonly asking = new Set<string>()
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env)
@@ -70,10 +74,36 @@ export class BrokerWorkspaceDO extends DurableObject {
       this.ready = false
       return
     }
-    for (const { threadId } of await this.runtime.runPromise(settleDrafts)) {
-      this.live.publish({ threadId, version: null })
-    }
+    const { changed } = await this.runtime.runPromise(settleDrafts)
+    for (const threadId of changed) this.live.publish({ threadId, version: null })
     await this.schedule()
+  }
+
+  /**
+   * Gets the AI's answer for every waiting message. If this never finishes, the alarm
+   * reaches the deadline and Ava's script answers instead.
+   */
+  private async think(network: string): Promise<void> {
+    const turns = (await this.runtime.runPromise(pendingTurns)).filter((turn) => !this.asking.has(turn.draftId))
+    await Promise.all(
+      turns.map(async ({ draftId, prompt }) => {
+        this.asking.add(draftId)
+        try {
+          const allowed = await exports.AiBudgetDO.getByName('site').take(network)
+          const answer = allowed
+            ? await askAva(prompt, this.env.OPENROUTER_API_KEY ?? '')
+            : { ok: false as const, why: 'Today’s AI limit is used up.' }
+          const threadId = await this.runtime.runPromise(finishTurn(draftId, answer))
+          if (threadId === null) return
+          await this.schedule()
+          this.live.publish({ threadId, version: null })
+        } catch (error) {
+          console.error('An AI turn crashed', error)
+        } finally {
+          this.asking.delete(draftId)
+        }
+      }),
+    )
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -97,6 +127,7 @@ export class BrokerWorkspaceDO extends DurableObject {
     if (result.changed) {
       this.live.publish(changedThread(result.body))
       await this.schedule()
+      if (name === 'customerMessage') this.ctx.waitUntil(this.think(request.headers.get(NETWORK_HEADER) ?? 'unknown'))
     }
     return Response.json(result.body, { status: result.status, headers: { 'cache-control': 'no-store' } })
   }

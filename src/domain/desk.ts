@@ -1,7 +1,8 @@
-import { Clock, Effect, Result, Schema } from 'effect'
+import { Clock, Context, Effect, Result, Schema } from 'effect'
+import { buildPrompt, type AiChoice, type AiPrompt } from './ava-ai'
 import { BROKERS, STARTING_CHATS, templateById, type ChatTemplate } from './chats'
 import { EDWARD_CITATIONS } from './edward-citations'
-import { avaMaySend, decideInbound, transition } from './decide'
+import { aiMayHelp, avaMaySend, decideFromAi, decideInbound, transition, type DecideContext, type Decision } from './decide'
 import {
   AlreadyResolved,
   CustomerOptedOut,
@@ -31,14 +32,23 @@ import {
 } from './model'
 import { maskPii } from './privacy'
 import { SCENARIOS } from './scenarios'
-import { SCHEMA, SqlDb, type SqlExecutor, type SqlRow } from './sql'
+import { migrate, SqlDb, type SqlExecutor, type SqlRow } from './sql'
 
 /** How long Ava "types" before her reply goes out. Long enough to click Take over. */
 export const TYPING_MS = 3500
 /** Slower in the open chats, so a person has time to step in. */
 export const OPEN_CHAT_TYPING_MS = 9000
+/** How long the AI may think. After this the scripted reply takes over. */
+export const AI_DEADLINE_MS = 8000
+/** How long Ava "types" a reply the AI wrote. */
+export const AI_TYPING_MS = 7000
+/** AI answers per visitor per day. After that Ava uses her script. */
+export const AI_TURNS_PER_DAY = 60
 export const MAX_THREADS = 80
 const MAX_MESSAGES_PER_THREAD = 200
+
+/** Off by default, so the examples and the tests never depend on a model. The server turns it on when it has a key. */
+export const AiEnabled = Context.Reference<boolean>('broker-desk/AiEnabled', { defaultValue: () => false })
 
 /* ------------------------------------------------------------------ *
  * Small storage helpers. All of them run inside a caller's transaction.
@@ -221,12 +231,13 @@ function viewThread(db: SqlExecutor, thread: Thread): ThreadView {
  */
 const command = <A, E>(
   name: string,
-  body: (db: SqlExecutor, now: Date) => Result.Result<A, E>,
+  body: (db: SqlExecutor, now: Date, aiEnabled: boolean) => Result.Result<A, E>,
 ): Effect.Effect<A, E, SqlDb> =>
   Effect.gen(function* () {
     const db = yield* SqlDb
+    const aiEnabled = yield* AiEnabled
     const now = new Date(yield* Clock.currentTimeMillis)
-    return yield* Effect.fromResult(db.transaction(() => body(db, now)))
+    return yield* Effect.fromResult(db.transaction(() => body(db, now, aiEnabled)))
   }).pipe(Effect.withSpan(`Desk.${name}`))
 
 /* ------------------------------------------------------------------ *
@@ -270,7 +281,7 @@ function openChat(db: SqlExecutor, now: Date, template: ChatTemplate, scenarioId
 /** Called once when the database opens, never per request. */
 export function initDesk(db: SqlExecutor, now: Date): void {
   db.transaction(() => {
-    for (const statement of SCHEMA) db.exec(statement)
+    migrate(db)
     if (db.exec('SELECT id FROM threads LIMIT 1').length > 0) return
     for (const template of STARTING_CHATS) openChat(db, now, template, null)
   })
@@ -338,7 +349,7 @@ export const customerMessage = (input: {
   readonly channel: Channel
   readonly body: string
 }) =>
-  command('customerMessage', (db, date): Result.Result<ThreadView, NotFound | LimitReached> => {
+  command('customerMessage', (db, date, aiEnabled): Result.Result<ThreadView, NotFound | LimitReached> => {
     const now = date.toISOString()
     const found = findThread(db, input.threadId)
     if (Result.isFailure(found)) return Result.fail(found.failure)
@@ -348,11 +359,10 @@ export const customerMessage = (input: {
 
     // Mask first. Nothing below ever sees the real number.
     const masked = maskPii(input.body.trim())
-    const last = db.exec(`SELECT body FROM messages WHERE thread_id = ? AND sender = 'ava' ORDER BY seq DESC LIMIT 1`, thread.id)[0]?.body
     const decision = decideInbound(
       thread,
       { text: masked.text, pii: masked.found, channel: input.channel },
-      { now: date, newCode: randomCode(), newTicket: `CHG-${crypto.randomUUID().slice(0, 6).toUpperCase()}`, pick: Math.random(), lastReply: typeof last === 'string' ? last : null },
+      decideContext(db, date, thread),
     )
 
     const say = (note: string | null) =>
@@ -387,23 +397,31 @@ export const customerMessage = (input: {
         break
       }
       case 'AskBroker': {
-        const next = transition(thread.state, { _tag: 'AvaNeedsHelp', reason: decision.reason })
-        if (next === null) throw new Error('Hand off was refused')
         say(null)
-        const saved = saveThread(db, now, thread, { state: next })
-        if (decision.proposedReply !== null) {
-          addApproval(db, now, thread, {
-            channel: input.channel,
-            body: decision.proposedReply,
-            reason: decision.why,
-            citationIds: decision.citationIds,
-          })
-        }
-        system(`Ava stopped here. ${decision.why}`)
-        log('SENT_TO_BROKER', decision.why, saved, 'blocked')
+        handOff(db, now, thread, input.channel, decision)
         break
       }
       case 'AvaReplies': {
+        if (aiEnabled && thread.scenarioId === null && aiMayHelp(decision) && aiTurnsToday(db, date) < AI_TURNS_PER_DAY) {
+          say(null)
+          const saved = saveThread(db, now, thread, {})
+          // Two messages in a row get one answer that covers both.
+          db.exec(`DELETE FROM drafts WHERE thread_id = ? AND status = 'thinking'`, thread.id)
+          rebaseDrafts(db, saved)
+          db.exec(
+            `INSERT INTO drafts (id, thread_id, channel, body, base_version, status, due_at, created_at, inbound)
+             VALUES (?, ?, ?, '', ?, 'thinking', ?, ?, ?)`,
+            crypto.randomUUID(),
+            thread.id,
+            input.channel,
+            saved.version,
+            new Date(date.getTime() + AI_DEADLINE_MS).toISOString(),
+            now,
+            masked.text,
+          )
+          log(AI_ASKED, 'Ava is reading the message.', saved)
+          break
+        }
         say(decision.note)
         const saved = saveThread(db, now, thread, { request: decision.request })
         rebaseDrafts(db, saved)
@@ -425,13 +443,126 @@ export const customerMessage = (input: {
     return Result.map(findThread(db, thread.id), (t) => viewThread(db, t))
   })
 
+const AI_ASKED = 'AVA_ASKED_AI'
+
+function aiTurnsToday(db: SqlExecutor, date: Date): number {
+  const since = new Date(date.getTime() - 24 * 60 * 60 * 1000).toISOString()
+  return Number(db.exec('SELECT COUNT(*) AS n FROM audit_events WHERE event = ? AND created_at > ?', AI_ASKED, since)[0]?.n ?? 0)
+}
+
+function decideContext(db: SqlExecutor, now: Date, thread: Pick<Thread, 'id'>): DecideContext {
+  const last = db.exec(`SELECT body FROM messages WHERE thread_id = ? AND sender = 'ava' ORDER BY seq DESC LIMIT 1`, thread.id)[0]?.body
+  return {
+    now,
+    newCode: randomCode(),
+    newTicket: `CHG-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+    pick: Math.random(),
+    lastReply: typeof last === 'string' ? last : null,
+  }
+}
+
+/** Ava stops and the chat waits for a broker. */
+function handOff(db: SqlExecutor, now: string, thread: Thread, channel: Channel, decision: Extract<Decision, { _tag: 'AskBroker' }>): void {
+  const next = transition(thread.state, { _tag: 'AvaNeedsHelp', reason: decision.reason })
+  if (next === null) throw new Error('Hand off was refused')
+  const saved = saveThread(db, now, thread, { state: next })
+  if (decision.proposedReply !== null) {
+    addApproval(db, now, thread, { channel, body: decision.proposedReply, reason: decision.why, citationIds: decision.citationIds })
+  }
+  addMessage(db, now, { thread, channel, sender: 'system', senderName: 'BrokerDesk', body: `Ava stopped here. ${decision.why}` })
+  record(db, now, {
+    threadId: thread.id,
+    actor: 'Ava',
+    event: 'SENT_TO_BROKER',
+    outcome: 'blocked',
+    detail: decision.why,
+    before: thread.version,
+    after: saved.version,
+  })
+}
+
+/** Messages waiting for the AI, with exactly what it will be shown. Numbers are already hidden. */
+export const pendingTurns = Effect.gen(function* () {
+  const db = yield* SqlDb
+  return db.exec(`SELECT id, thread_id FROM drafts WHERE status = 'thinking' ORDER BY seq`).flatMap((row): Array<{ draftId: string; prompt: AiPrompt }> => {
+    const found = findThread(db, String(row.thread_id))
+    if (Result.isFailure(found) || found.success.state._tag !== 'AvaHandling') return []
+    return [{ draftId: String(row.id), prompt: buildPrompt(found.success, viewThread(db, found.success).messages) }]
+  })
+}).pipe(Effect.withSpan('Desk.pendingTurns'))
+
+export type AiAnswer =
+  | { readonly ok: true; readonly choice: AiChoice; readonly model: string; readonly ms: number }
+  | { readonly ok: false; readonly why: string }
+
+/**
+ * The AI answered, failed, or ran out of time. The rules run again here, because the
+ * chat may have changed while it was thinking. Its answer is only a suggestion.
+ */
+export const finishTurn = (draftId: string, answer: AiAnswer) =>
+  Effect.gen(function* () {
+    const db = yield* SqlDb
+    const now = new Date(yield* Clock.currentTimeMillis)
+    return db.transaction(() => settleTurn(db, now, draftId, answer))
+  }).pipe(Effect.withSpan('Desk.finishTurn'))
+
+function settleTurn(db: SqlExecutor, date: Date, draftId: string, answer: AiAnswer): ThreadId | null {
+  // Late or repeated answers find nothing here and change nothing.
+  const row = db.exec(`SELECT * FROM drafts WHERE id = ? AND status = 'thinking'`, draftId)[0]
+  if (row === undefined) return null
+  const now = date.toISOString()
+  const draft = draftFromRow(camelRow(row))
+  const found = findThread(db, draft.threadId)
+  if (Result.isFailure(found)) throw new Error(`Draft ${draftId} has no chat`)
+  const thread = found.success
+  if (!avaMaySend(thread, draft.baseVersion)) {
+    blockDraft(db, now, thread, draft)
+    return thread.id
+  }
+
+  const text = String(row.inbound)
+  const context = decideContext(db, date, thread)
+  const fromAi = answer.ok ? decideFromAi(thread, text, answer.choice, context) : null
+  const decision = fromAi ?? decideInbound(thread, { text, pii: [], channel: draft.channel }, context)
+  const source = answer.ok ? `Written by ${answer.model}` : 'Scripted backup reply'
+  record(db, now, {
+    threadId: thread.id,
+    actor: 'Ava',
+    event: answer.ok ? 'AI_ANSWERED' : 'AI_NOT_USED',
+    outcome: answer.ok ? 'ok' : 'blocked',
+    detail: answer.ok
+      ? `${answer.model} answered in ${(answer.ms / 1000).toFixed(1)} s and picked “${answer.choice.action.replaceAll('_', ' ')}”.`
+      : `${answer.why} Ava used her script instead.`,
+    before: thread.version,
+    after: thread.version,
+  })
+
+  if (decision._tag === 'AskBroker') {
+    db.exec('DELETE FROM drafts WHERE id = ?', draftId)
+    handOff(db, now, thread, draft.channel, decision)
+    return thread.id
+  }
+  if (decision._tag !== 'AvaReplies') throw new Error(`Unexpected ${decision._tag} for a waiting message`)
+  const saved = saveThread(db, now, thread, { request: decision.request })
+  rebaseDrafts(db, saved)
+  db.exec(
+    `UPDATE drafts SET status = 'typing', body = ?, source = ?, writing_at = ?, due_at = ? WHERE id = ?`,
+    decision.body,
+    source,
+    now,
+    new Date(date.getTime() + AI_TYPING_MS).toISOString(),
+    draftId,
+  )
+  return thread.id
+}
+
 /**
  * Ava is still in charge and nothing took the chat from her, so replies she is
  * already writing stay valid. A takeover or a STOP never calls this, which leaves
  * those drafts on an old version and gets them blocked.
  */
 function rebaseDrafts(db: SqlExecutor, thread: Thread): void {
-  db.exec(`UPDATE drafts SET base_version = ? WHERE thread_id = ? AND status = 'typing' AND base_version = ?`,
+  db.exec(`UPDATE drafts SET base_version = ? WHERE thread_id = ? AND status IN ('thinking', 'typing') AND base_version = ?`,
     thread.version, thread.id, thread.version - 1)
 }
 
@@ -448,14 +579,43 @@ export const settleDrafts = Effect.gen(function* () {
   const db = yield* SqlDb
   const date = new Date(yield* Clock.currentTimeMillis)
   const now = date.toISOString()
+  // The AI took too long, or the server restarted while it was thinking.
+  const late = db.exec(`SELECT id FROM drafts WHERE status = 'thinking' AND due_at <= ? ORDER BY seq`, now)
+  const changed = new Set<ThreadId>()
+  for (const { id } of late) {
+    const threadId = db.transaction(() => settleTurn(db, date, String(id), { ok: false, why: 'The AI took too long.' }))
+    if (threadId !== null) changed.add(threadId)
+  }
   const due = db.exec(`SELECT id FROM drafts WHERE status = 'typing' AND due_at <= ? ORDER BY seq`, now)
   const settled: Array<{ threadId: ThreadId; status: 'sent' | 'blocked' }> = []
   for (const { id } of due) {
     const outcome = db.transaction(() => settleDraft(db, now, String(id)))
-    if (outcome !== null) settled.push(outcome)
+    if (outcome === null) continue
+    settled.push(outcome)
+    changed.add(outcome.threadId)
   }
-  return settled
+  return { settled, changed: [...changed] }
 }).pipe(Effect.withSpan('Desk.settleDrafts'))
+
+function blockDraft(db: SqlExecutor, now: string, thread: Thread, draft: Draft): void {
+  const doing = draft.status === 'thinking' ? 'thinking' : 'typing'
+  const reason =
+    thread.state._tag === 'OptedOut'
+      ? `The customer opted out while Ava was ${doing}.`
+      : thread.state._tag === 'AvaHandling'
+        ? `The chat changed hands while Ava was ${doing}.`
+        : `A broker took over while Ava was ${doing}.`
+  db.exec(`UPDATE drafts SET status = 'blocked', blocked_reason = ?, settled_at = ? WHERE id = ?`, reason, now, draft.id)
+  record(db, now, {
+    threadId: thread.id,
+    actor: 'Ava',
+    event: 'AVA_REPLY_BLOCKED',
+    outcome: 'blocked',
+    detail: `${reason} Her reply was based on version ${draft.baseVersion}, the chat is on ${thread.version}.`,
+    before: thread.version,
+    after: thread.version,
+  })
+}
 
 function settleDraft(db: SqlExecutor, now: string, id: string) {
   // Re-read inside the transaction. A second worker finds nothing and does nothing.
@@ -467,27 +627,12 @@ function settleDraft(db: SqlExecutor, now: string, id: string) {
   const thread = found.success
 
   if (!avaMaySend(thread, draft.baseVersion)) {
-    const reason =
-      thread.state._tag === 'OptedOut'
-        ? 'The customer opted out while Ava was typing.'
-        : thread.state._tag === 'AvaHandling'
-          ? 'The chat changed hands while Ava was typing.'
-          : 'A broker took over while Ava was typing.'
-    db.exec(`UPDATE drafts SET status = 'blocked', blocked_reason = ?, settled_at = ? WHERE id = ?`, reason, now, id)
-    record(db, now, {
-      threadId: thread.id,
-      actor: 'Ava',
-      event: 'AVA_REPLY_BLOCKED',
-      outcome: 'blocked',
-      detail: `${reason} Her reply was based on version ${draft.baseVersion}, the chat is on ${thread.version}.`,
-      before: thread.version,
-      after: thread.version,
-    })
+    blockDraft(db, now, thread, draft)
     return { threadId: thread.id, status: 'blocked' as const }
   }
 
   const saved = saveThread(db, now, thread, {})
-  addMessage(db, now, { thread, channel: draft.channel, sender: 'ava', senderName: 'Ava', body: draft.body })
+  addMessage(db, now, { thread, channel: draft.channel, sender: 'ava', senderName: 'Ava', body: draft.body, note: draft.source })
   db.exec(`UPDATE drafts SET status = 'sent', settled_at = ? WHERE id = ?`, now, id)
   rebaseDrafts(db, saved)
   record(db, now, {
@@ -501,9 +646,9 @@ function settleDraft(db: SqlExecutor, now: string, id: string) {
   return { threadId: thread.id, status: 'sent' as const }
 }
 
-/** When the next reply is due, or null when Ava isn't typing anywhere. */
+/** When Ava's next step is due, or null when she isn't thinking or typing anywhere. */
 export function nextDraftDue(db: SqlExecutor): number | null {
-  const due = db.exec(`SELECT MIN(due_at) AS due FROM drafts WHERE status = 'typing'`)[0]?.due
+  const due = db.exec(`SELECT MIN(due_at) AS due FROM drafts WHERE status IN ('thinking', 'typing')`)[0]?.due
   return typeof due === 'string' ? Date.parse(due) : null
 }
 

@@ -94,8 +94,18 @@ const COVERAGE =
 const ADD_DRIVER = /\badd\b.{1,60}\b(?:driver|(?:car|auto)\s*(?:insurance|policy)?|policy)\b/i
 const DOCUMENTS = /\b(?:documents?|paperwork|pink\s+(?:card|slip)|proof\s+of\s+insurance|copy\s+of\s+my\s+policy)\b/i
 
+export const CHANGE_SUMMARIES = [
+  'Change the address',
+  'Add a car',
+  'Remove a driver',
+  'Change the payment date or method',
+  'Update contact details',
+  'Ask a broker about cancelling',
+] as const
+export type ChangeSummary = (typeof CHANGE_SUMMARIES)[number]
+
 /** Changes that need a YES code but no private number. The first match wins. */
-const CHANGES: ReadonlyArray<{ readonly match: RegExp; readonly summary: string; readonly openings: ReadonlyArray<string> }> = [
+const CHANGES: ReadonlyArray<{ readonly match: RegExp; readonly summary: ChangeSummary; readonly openings: ReadonlyArray<string> }> = [
   {
     match: /\b(?:i|we)(?:['’]ve|\s+have|\s+just)*\s+moved\b|\bmoving\b|\bnew\s+(?:address|place|apartment|house)\b|\bchange\b.{0,20}\baddress\b/i,
     summary: 'Change the address',
@@ -273,25 +283,8 @@ function decideForAva(
     note: string | null = null,
   ): Decision => ({ _tag: 'AvaReplies', event, body, request: next, note })
 
-  if (PERSON.test(text)) {
-    return {
-      _tag: 'AskBroker',
-      reason: 'asked_for_person',
-      why: 'The customer asked for a person.',
-      proposedReply: null,
-      citationIds: [],
-    }
-  }
-
-  if (COVERAGE.test(text)) {
-    return {
-      _tag: 'AskBroker',
-      reason: 'coverage_question',
-      why: 'This is advice about coverage. Only a licensed broker can answer it.',
-      proposedReply: proposedCoverageReply(thread.customerName, text, thread.policy),
-      citationIds: citationsFor(text),
-    }
-  }
+  if (PERSON.test(text)) return askedForPerson
+  if (COVERAGE.test(text)) return askedAboutCoverage(thread, text)
 
   if (inbound.pii.length > 0) {
     if (!isPrivateChannel(inbound.channel)) {
@@ -331,24 +324,83 @@ function decideForAva(
   const change = CHANGES.find((c) => c.match.test(text))
   if (change !== undefined) return askForCode(change.summary, 'REQUEST_STARTED', choose(change.openings, ctx), ctx, null)
 
-  if (ADD_DRIVER.test(text)) {
-    return reply(
-      'REQUEST_STARTED',
-      'Sure. Please send me the new driver’s licence number on iMessage, so it stays private.',
-      { _tag: 'NeedsLicence', summary: 'Add a driver' },
-    )
-  }
-
-  if (DOCUMENTS.test(text)) {
-    return reply(
-      'DOCUMENTS_REQUESTED',
-      `I’ll email the documents for policy ${thread.policy.number} to the address on file.`,
-    )
-  }
+  if (ADD_DRIVER.test(text)) return addDriver
+  if (DOCUMENTS.test(text)) return sendDocuments(thread)
 
   const fill = (line: string) => line.replaceAll('{name}', firstName(thread.customerName)).replaceAll('{covers}', thread.policy.covers)
   const lines = SMALL_TALK.find((t) => t.match.test(text))?.lines ?? []
   return reply('SMALL_TALK', choose(lines.map(fill), ctx))
+}
+
+type ChatFacts = { readonly customerName: string; readonly request: RequestState; readonly policy: Policy }
+
+const askedForPerson: Decision = {
+  _tag: 'AskBroker',
+  reason: 'asked_for_person',
+  why: 'The customer asked for a person.',
+  proposedReply: null,
+  citationIds: [],
+}
+
+const askedAboutCoverage = (thread: ChatFacts, text: string): Decision => ({
+  _tag: 'AskBroker',
+  reason: 'coverage_question',
+  why: 'This is advice about coverage. Only a licensed broker can answer it.',
+  proposedReply: proposedCoverageReply(thread.customerName, text, thread.policy),
+  citationIds: citationsFor(text),
+})
+
+const addDriver: Decision = {
+  _tag: 'AvaReplies',
+  event: 'REQUEST_STARTED',
+  body: 'Sure. Please send me the new driver’s licence number on iMessage, so it stays private.',
+  request: { _tag: 'NeedsLicence', summary: 'Add a driver' },
+  note: null,
+}
+
+const sendDocuments = (thread: ChatFacts): Decision => ({
+  _tag: 'AvaReplies',
+  event: 'DOCUMENTS_REQUESTED',
+  body: `I’ll email the documents for policy ${thread.policy.number} to the address on file.`,
+  request: thread.request,
+  note: null,
+})
+
+/* ------------------------------------------------------------------ *
+ * Where the AI fits
+ * ------------------------------------------------------------------ */
+
+/**
+ * True when the message only needs to be understood. Everything else (STOP, who is in
+ * charge, a person, coverage, private numbers, YES codes) is already settled by the
+ * rules above, and the AI is never asked.
+ */
+export const aiMayHelp = (decision: Decision): boolean =>
+  decision._tag === 'AvaReplies' && ['SMALL_TALK', 'REQUEST_STARTED', 'DOCUMENTS_REQUESTED'].includes(decision.event)
+
+/** Turns the AI's menu pick into the same decisions the rules make. Its words are used only for small talk and openings. */
+export function decideFromAi(
+  thread: ChatFacts,
+  text: string,
+  choice: { readonly action: string; readonly change: ChangeSummary | null; readonly reply: string },
+  ctx: DecideContext,
+): Decision | null {
+  switch (choice.action) {
+    case 'wants_person':
+      return askedForPerson
+    case 'coverage_question':
+      return askedAboutCoverage(thread, text)
+    case 'add_driver':
+      return addDriver
+    case 'send_documents':
+      return sendDocuments(thread)
+    case 'start_change':
+      return choice.change === null ? null : askForCode(choice.change, 'REQUEST_STARTED', choice.reply.trim(), ctx, null)
+    case 'reply':
+      return { _tag: 'AvaReplies', event: 'AI_REPLIED', body: choice.reply.trim(), request: thread.request, note: null }
+    default:
+      return null
+  }
 }
 
 function askForCode(

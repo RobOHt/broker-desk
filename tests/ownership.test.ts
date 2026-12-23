@@ -5,6 +5,7 @@ import { JESS, SAM } from '../src/domain/chats'
 import { transition } from '../src/domain/decide'
 import * as Desk from '../src/domain/desk'
 import type { ThreadView } from '../src/domain/model'
+import { LICENCE_LEAK } from '../src/domain/scenarios'
 import { makeDesk } from './helpers'
 
 const avaMessages = (view: ThreadView) => view.messages.filter((m) => m.sender === 'ava').length
@@ -38,7 +39,7 @@ describe('a reply that is already on its way', () => {
     )
 
     const after = await desk.read(chat)
-    expect(settled).toEqual([{ threadId: chat.thread.id, status: 'blocked' }])
+    expect(settled.settled).toEqual([{ threadId: chat.thread.id, status: 'blocked' }])
     expect(avaMessages(after)).toBe(avaMessages(chat))
     expect(after.drafts.map((d) => d.status)).toEqual(['blocked'])
   })
@@ -126,7 +127,7 @@ test('Ava never speaks unless she is in charge, whatever the order', async () =>
         expect(view.approvals.filter((a) => a.status === 'approved').length).toBe(
           view.messages.filter((x) => x.note === 'Drafted by Ava, approved by a licensed broker.').length,
         )
-        expect(JSON.stringify(view)).not.toContain('95310')
+        expect(JSON.stringify(view)).not.toMatch(LICENCE_LEAK)
       }
       desk.close()
     }),
@@ -146,4 +147,9 @@ test('a normal request about cancelling is not an opt out', async () => {
   const chat = await desk.open('owen_new')
   const view = await desk.run(desk.customer(chat, 'Cancel my policy at the end of the month'))
   expect(view.thread.state._tag).toBe('AvaHandling')
+})
+
+test('the licence check finds a real leak and ignores random ids', () => {
+  for (const leak of ['L4821-95310-00426', 'l4821 95310 00426', 'L48219531000426', '95310']) expect(leak).toMatch(LICENCE_LEAK)
+  expect('542d5cca-b64d-4ce0-84d6-8c95310b9b65').not.toMatch(LICENCE_LEAK)
 })

@@ -134,7 +134,7 @@ export function InboxPage(props: {
       for (;;) {
         const outcome = await act(call('getThread', { threadId: v.thread.id }))
         if (!outcome.ok) return outcome
-        const due = outcome.view.drafts.filter((d) => d.status === 'typing').map((d) => Date.parse(d.dueAt))
+        const due = outcome.view.drafts.filter((d) => d.status === 'typing' || d.status === 'thinking').map((d) => Date.parse(d.dueAt))
         if (due.length === 0) return outcome
         await new Promise((resolve) => setTimeout(resolve, Math.min(4000, Math.max(300, Math.min(...due) - Date.now() + 200))))
       }
@@ -166,7 +166,7 @@ export function InboxPage(props: {
                 Ava plays the AI. She can only talk while she is in charge. When a broker steps in, she has to stop, even halfway through a reply.
               </p>
               <p {...stylex.props(s.small)}>
-                The people are made up and Ava’s lines are scripted. The rules that stop her are real, and each example runs on the live server.
+                The people are made up. In the open chats below, Ava is a real AI, so please don’t type anything private. In the examples her lines are fixed, so they play the same way each time.
               </p>
               <Button kind="primary" onClick={() => start('takeover-while-typing')}>Show me: Sam takes over while Ava is typing</Button>
             </Card>

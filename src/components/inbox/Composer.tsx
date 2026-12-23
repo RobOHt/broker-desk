@@ -79,6 +79,9 @@ export function Composer(props: {
         <div>
           <Button type="submit" disabled={!allowed || sending || body.trim() === ''}>Send</Button>
         </div>
+        {thread.scenarioId === null && from === 'customer' && (
+          <p {...stylex.props(s.hint)}>Ava is a real AI here. Please don’t type private details.</p>
+        )}
         {tries.length > 0 && (
           <div {...stylex.props(s.tries)}>
             <span {...stylex.props(s.hint)}>Or tap one:</span>

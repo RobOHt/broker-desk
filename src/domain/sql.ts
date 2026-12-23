@@ -58,7 +58,10 @@ export const SCHEMA: ReadonlyArray<string> = [
     blocked_reason TEXT,
     due_at TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    settled_at TEXT
+    settled_at TEXT,
+    inbound TEXT,
+    writing_at TEXT,
+    source TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS idx_drafts_due ON drafts(status, due_at)`,
   `CREATE INDEX IF NOT EXISTS idx_drafts_thread ON drafts(thread_id, seq)`,
@@ -125,3 +128,12 @@ export const SCHEMA: ReadonlyArray<string> = [
   `CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_events
     BEGIN SELECT RAISE(ABORT, 'audit_events is append only'); END`,
 ]
+
+/** Columns added after the first release. Copies made before then get them when they next open. */
+const ADDED_DRAFT_COLUMNS = ['inbound', 'writing_at', 'source']
+
+export function migrate(db: SqlExecutor): void {
+  for (const statement of SCHEMA) db.exec(statement)
+  const existing = new Set(db.exec(`SELECT name FROM pragma_table_info('drafts')`).map((row) => row.name))
+  for (const column of ADDED_DRAFT_COLUMNS) if (!existing.has(column)) db.exec(`ALTER TABLE drafts ADD COLUMN ${column} TEXT`)
+}

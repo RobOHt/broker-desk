@@ -8,9 +8,10 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "eval": "vitest run --config vitest.eval.config.ts",
     "typecheck": "tsc --noEmit",
     "deploy": "npm run check && cf deploy",
-    "lint": "oxlint --deny-warnings src tests",
+    "lint": "oxlint --deny-warnings src tests evals",
     "check": "npm run typecheck && npm run lint && npm test && npm run build"
   },
   "dependencies": {
