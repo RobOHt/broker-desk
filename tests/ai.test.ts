@@ -167,6 +167,23 @@ describe('the second check on its words', () => {
     'I’m Ava, an AI assistant. Would you like to talk to a broker?',
     'That sounds scary. Is everyone safe? If anyone is hurt, call 911.',
   ])('allows: %s', (reply) => expect(say(reply)).toBeNull())
+  describe('after a request was sent', () => {
+    const filed = { _tag: 'Filed' as const, summary: 'Change the address', ticketId: 'CHG-123456', filedAt: '' }
+    const after = (reply: string) => problemWith({ action: 'reply', change: null, reply }, filed)
+    test.each([
+      'A broker will review it, and it isn’t approved yet.',
+      'Your request was sent. The number is CHG-123456.',
+      'Your address change request, CHG-123456, has been sent. It is not approved yet.',
+      'A licensed broker will review your address change. Would you like to talk to one now?',
+    ])('allows what is true: %s', (reply) => expect(after(reply)).toBeNull())
+    test.each(['A broker will call you tomorrow.', 'A broker will review it and call you today.', 'Your address has been changed.', 'It is approved.', 'It is not covered.', 'Your pink card has been sent.', 'You’re covered at the new place.'])('still stops: %s', (reply) =>
+      expect(after(reply)).not.toBeNull())
+    test('the same request is not started twice, a different one is fine', () => {
+      expect(problemWith({ action: 'start_change', change: 'Change the address', reply: 'Sure!' }, filed)).not.toBeNull()
+      expect(problemWith({ action: 'start_change', change: 'Add a car', reply: 'Sure!' }, filed)).toBeNull()
+    })
+  })
+
   test('a change must be on the list', () => {
     expect(parseChoice('{"action":"start_change","change":"Give a refund","reply":"ok"}')).toBeNull()
     expect(problemWith({ action: 'start_change', change: null, reply: 'ok' })).not.toBeNull()
@@ -190,10 +207,18 @@ test('the AI never sees a code or a private number', async () => {
 })
 
 describe('calling the AI service', () => {
-  const prompt = { system: 's', messages: [] }
+  const prompt = { system: 's', messages: [], request: { _tag: 'NoRequest' as const } }
   const answer = (content: string, finish_reason = 'stop', status = 200) =>
     vi.fn(async () => Response.json({ choices: [{ finish_reason, message: { content } }] }, { status })) as unknown as typeof fetch
   const good = '{"action":"reply","change":null,"reply":"Hi there!"}'
+
+  test('wording that breaks a rule gets one more try, with the reason', async () => {
+    const replies = ['{"action":"reply","change":null,"reply":"You are covered."}', good]
+    const fetcher = vi.fn(async () => Response.json({ choices: [{ finish_reason: 'stop', message: { content: replies.shift() } }] }))
+    expect(await askAva(prompt, 'k', { fetcher: fetcher as unknown as typeof fetch })).toMatchObject({ ok: true, choice: { reply: 'Hi there!' } })
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(String((fetcher.mock.calls[1] as unknown as [string, RequestInit])[1].body)).toContain('promised coverage')
+  })
 
   test('a good answer comes back', async () => expect(await askAva(prompt, 'k', { fetcher: answer(good) })).toMatchObject({ ok: true, choice: { reply: 'Hi there!' } }))
   test.each([

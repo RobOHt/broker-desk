@@ -57,7 +57,7 @@ The AI understands and words things. It does not decide who may speak, and it ca
 
 1. The rules go first: STOP, who is in charge, asking for a person, coverage questions, private numbers, YES codes. For those the AI is never asked.
 2. For everything else the AI picks one action from a list of six and may write one short reply ([`ava-ai.ts`](src/domain/ava-ai.ts)). It is shown hidden numbers and hidden codes, never the real ones.
-3. Code checks its answer. If it promises coverage, gives a price, or says something was done, it is thrown away.
+3. Code checks its answer. If it promises coverage, gives a price, or says something was done, it is thrown away. She gets one more try, then the script takes over.
 4. The draft still goes through the same check at send time. Taking over while she is thinking blocks her too.
 5. After 8 seconds without an answer, the script replies. The history says who wrote each reply and why.
 

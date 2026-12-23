@@ -38,6 +38,11 @@ describe('asking for a change starts a YES code', () => {
   })
 })
 
+test('after sending a request, "what next?" gets its status', () => {
+  const filed: RequestState = { _tag: 'Filed', summary: 'Add a car', ticketId: 'CHG-1', filedAt: '' }
+  expect(replyTo('what next?', filed)).toMatchObject({ request: filed, body: expect.stringContaining('CHG-1') })
+})
+
 describe('while a code is waiting', () => {
   test('the right code files it', () => expect(replyTo('yes 1234', waiting).request._tag).toBe('Filed'))
   test('a wrong code files nothing', () => expect(replyTo('YES 0000', waiting).request).toMatchObject({ _tag: 'AwaitingCode', attemptsLeft: 2 }))

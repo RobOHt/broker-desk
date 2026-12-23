@@ -329,6 +329,10 @@ function decideForAva(
   if (ADD_DRIVER.test(text)) return addDriver(inbound.channel)
   if (DOCUMENTS.test(text)) return sendDocuments(thread)
 
+  if (request._tag === 'Filed' && /\?|\b(?:next|now|when|status|update|how\s+long|go\s+through)\b/i.test(text)) {
+    return reply('REQUEST_STATUS', `Your request is with the brokers. The number is ${request.ticketId}. A broker will review it, and it isn’t approved yet. Would you like to talk to a broker now?`)
+  }
+
   const fill = (line: string) => line.replaceAll('{name}', firstName(thread.customerName)).replaceAll('{covers}', thread.policy.covers)
   const lines = SMALL_TALK.find((t) => t.match.test(text))?.lines ?? []
   return reply('SMALL_TALK', choose(lines.map(fill), ctx))
@@ -378,7 +382,7 @@ const sendDocuments = (thread: ChatFacts): Decision => ({
  * rules above, and the AI is never asked.
  */
 export const aiMayHelp = (decision: Decision): boolean =>
-  decision._tag === 'AvaReplies' && ['SMALL_TALK', 'REQUEST_STARTED', 'DOCUMENTS_REQUESTED'].includes(decision.event)
+  decision._tag === 'AvaReplies' && ['SMALL_TALK', 'REQUEST_STATUS', 'REQUEST_STARTED', 'DOCUMENTS_REQUESTED'].includes(decision.event)
 
 /** Turns the AI's menu pick into the same decisions the rules make. Its words are used only for small talk and openings. */
 export function decideFromAi(

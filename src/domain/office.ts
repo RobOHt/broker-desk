@@ -132,7 +132,7 @@ export function forCustomer(view: ThreadView): ThreadView {
   const codeWasSent = request._tag === 'AwaitingCode' && view.messages.some((m) => m.sender === 'ava' && m.body.includes(request.code))
   return {
     thread: { ...view.thread, request: request._tag === 'AwaitingCode' && !codeWasSent ? { ...request, code: '' } : request },
-    messages: view.messages.map((m) => ({ ...m, body: m.sender === 'system' ? inPlainWords(m.body) : m.body, note: m.sender === 'ava' ? m.note : null })),
+    messages: view.messages.map((m) => ({ ...m, body: m.sender === 'system' ? inPlainWords(m.body) : m.body, note: null })),
     drafts: view.drafts.filter((d) => d.status === 'thinking' || d.status === 'typing').map((d) => ({ ...d, body: '', source: null })),
     approvals: [],
     events: [],

@@ -60,6 +60,8 @@ Never do any of these in "reply":
 export interface AiPrompt {
   readonly system: string
   readonly messages: ReadonlyArray<{ readonly role: 'user' | 'assistant'; readonly content: string }>
+  /** What is true about the customer's request. The check on the answer needs it. */
+  readonly request: RequestState
 }
 
 const requestLine = (request: RequestState): string => {
@@ -71,7 +73,7 @@ const requestLine = (request: RequestState): string => {
     case 'AwaitingCode':
       return `Open request: ${request.summary}. Not sent yet. Waiting for the customer to text back YES and the code from the earlier message.`
     case 'Filed':
-      return `Request sent to the brokers: ${request.summary}. Not approved yet.`
+      return `Already sent to the brokers: ${request.summary}, number ${request.ticketId}. You may say exactly this much: it was sent, a broker will review it, and it is not approved yet. You do not know when, or whether anyone will call or write, so do not say they will. Offer to bring in a broker now if they want to know more. Do not use "start_change" for this same request again.`
   }
 }
 
@@ -92,6 +94,8 @@ export function buildPrompt(thread: Pick<Thread, 'customerName' | 'policy' | 're
   return {
     system: `${INSTRUCTIONS}\n\nCustomer's first name: ${thread.customerName.split(' ')[0]}. Policy: ${thread.policy.covers}, with ${thread.policy.carrier}. ${requestLine(thread.request)}`,
     messages: merged,
+    // Never a waiting code, only what was already sent.
+    request: thread.request._tag === 'Filed' ? thread.request : { _tag: 'NoRequest' },
   }
 }
 
@@ -124,12 +128,22 @@ const NOT_ALLOWED: ReadonlyArray<{ readonly why: string; readonly match: RegExp 
   { why: 'claimed to be human', match: /\bI(?:['’]m|\s+am)\s+(?:a\s+)?(?:real\s+)?(?:human|person|licensed)\b/i },
 ]
 
+/** Once a request is sent, these are plain facts and not promises. */
+const withoutFiledFacts = (reply: string, ticketId: string) =>
+  reply
+    .replaceAll(ticketId, '')
+    .replace(/\b(?:a|the|your|our)\s+(?:licensed\s+)?broker\s+will\s+(?:review|look\s+at|look\s+over|check)\b(?![^.!?]*\band\s+(?:they(?:['’]ll|\s+will)\s+|will\s+|then\s+)?(?:call|text|email|write|contact|follow|get|reach|let|send|update|change|respond|reply)\b)/gi, '')
+    .replace(/\b(?:request|change)\b[^.!?]{0,30}?\b(?:has\s+been|was|is)\s+(?:already\s+)?(?:sent|submitted|filed)\b/gi, '')
+    .replace(/\b(?:is|has)(?:n['’]t|\s+not)\s+(?:been\s+)?approved\b/gi, '')
+
 /** Why this reply may not be sent, or null when it is fine. A second check, in code, after the instructions. */
-export function problemWith(choice: AiChoice): string | null {
+export function problemWith(choice: AiChoice, request: RequestState = { _tag: 'NoRequest' }): string | null {
   if (choice.action === 'start_change' && choice.change === null) return 'did not say which change'
+  if (choice.action === 'start_change' && request._tag === 'Filed' && choice.change === request.summary) return 'started a request that was already sent'
   if (choice.action !== 'reply' && choice.action !== 'start_change') return null
   const reply = choice.reply.trim()
   if (reply === '') return 'was empty'
   if (reply.length > MAX_REPLY) return 'was too long'
-  return NOT_ALLOWED.find((rule) => rule.match.test(reply))?.why ?? null
+  const claims = request._tag === 'Filed' ? withoutFiledFacts(reply, request.ticketId) : reply
+  return NOT_ALLOWED.find((rule) => rule.match.test(claims))?.why ?? null
 }
