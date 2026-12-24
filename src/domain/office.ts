@@ -150,7 +150,7 @@ const deskFor = (db: SqlExecutor, me: Person): DeskView => ({
     : Desk.viewWorkspace(db, 'customer_id = ?', me.id)),
 })
 
-const BROKERS_ONLY: ReadonlySet<OfficeProcedure> = new Set(['takeOver', 'handBack', 'brokerReply', 'resolveApproval', 'resolveRequest', 'seePing'])
+const BROKERS_ONLY: ReadonlySet<OfficeProcedure> = new Set(['takeOver', 'handBack', 'brokerReply', 'resolveApproval', 'resolveRequest', 'seePing', 'editProfile'])
 const CUSTOMERS_ONLY: ReadonlySet<OfficeProcedure> = new Set(['customerMessage', 'startChat', 'deleteChat'])
 
 type Handlers = { readonly [P in OfficeProcedure]: (input: OfficeInput<P>) => Effect.Effect<OfficeOutput<P>, DeskError, SqlDb> }
@@ -181,6 +181,7 @@ export function officeCall<P extends OfficeProcedure>(me: Person | null, name: P
     resolveApproval: (i) => Desk.resolveApproval({ ...i, ...asMe }),
     resolveRequest: (i) => Desk.resolveRequest({ ...i, ...asMe }),
     seePing: (i) => Desk.seePing(i),
+    editProfile: (i) => Desk.editProfile({ ...i, ...asMe }),
     deleteChat: (i) => Effect.andThen(myChat(i.threadId), deleteChat(me, i.threadId)),
   }
   return handlers[name](input)

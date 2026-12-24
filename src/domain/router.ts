@@ -29,6 +29,7 @@ const handlers: { readonly [P in Procedure]: (input: Input<P>) => Effect.Effect<
   resolveApproval: Desk.resolveApproval,
   resolveRequest: Desk.resolveRequest,
   seePing: Desk.seePing,
+  editProfile: Desk.editProfile,
   listCalls: () => Peter.listCalls,
   getCall: Peter.getCall,
   scoreCall: Peter.scoreCall,

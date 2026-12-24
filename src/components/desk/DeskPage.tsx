@@ -203,6 +203,7 @@ function BrokerDesk({ desk, chatId, onChat, onStale }: Props) {
         {owner !== false && <SidePanel
             view={view}
             onRequest={(requestId, decision, detail) => void finish(callOffice('resolveRequest', { requestId, brokerId: me, decision, detail }))}
+            onEdit={(field, value) => finish(callOffice('editProfile', { threadId: view.thread.id, brokerId: me, field, value }))}
             {...owner}
           />}
       </div>

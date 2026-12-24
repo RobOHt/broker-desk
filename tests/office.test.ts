@@ -258,6 +258,26 @@ test('nobody gets a made-up policy, and old chats lose theirs', async () => {
   expect(JSON.stringify([view, await office.as(ana, 'getDesk', {}), await office.run(Desk.lookUpCustomer(threadId))])).not.toMatch(/civic|maple|demo/i)
 })
 
+test('a broker can correct the file directly, a customer cannot', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  const noor = office.join('n', 'Noor S', 'broker')
+  const { thread } = await office.ask(ana, 'hello')
+  const input = { threadId: thread.id, brokerId: 'x' as never, field: 'vehicles', value: ' 2024 RAV4 \n\n2019 Golf' }
+  expect(await office.refusal(ana, 'editProfile', input)).toBe('NotAllowed')
+  expect(await office.refusal(noor, 'editProfile', { ...input, field: 'name' })).toBe('NotFound')
+  const after = await office.as(noor, 'editProfile', input)
+  expect(onFile(after, 'vehicles')).toBe('2024 RAV4\n2019 Golf')
+  expect(after.thread.state._tag).toBe('AvaHandling')
+  expect(after.messages.at(-1)?.body).toBe('Noor S updated “Cars” on file.')
+  expect(JSON.stringify(after.events)).not.toContain('RAV4')
+  expect(onFile(await office.as(ana, 'getDesk', {}), 'vehicles')).toContain('2019 Golf')
+  // Ava was already thinking. Her answer still counts, because she is still in charge.
+  await office.aiSays({ reply: 'Hello!' })
+  expect((await office.as(noor, 'getThread', { threadId: thread.id })).drafts.at(-1)?.status).toBe('typing')
+  expect(onFile(await office.as(noor, 'editProfile', { ...input, value: '' }), 'vehicles')).toBe('')
+})
+
 test('a ping reaches every broker and goes away when one looks', async () => {
   const office = makeOffice()
   const ana = office.join('a', 'Ana Lee', 'customer')

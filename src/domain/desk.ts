@@ -32,7 +32,7 @@ import {
   type WorkspaceView,
 } from './model'
 import { maskPii } from './privacy'
-import { applyToProfile, customerKey, fileRequest, openDocuments, openPing, ping, readRecord, seePings, summaryExtras } from './records'
+import { applyToProfile, customerKey, editField, fileRequest, openDocuments, openPing, ping, readRecord, seePings, summaryExtras } from './records'
 import { SCENARIOS } from './scenarios'
 import { migrate, SqlDb, type SqlExecutor, type SqlRow } from './sql'
 
@@ -980,6 +980,26 @@ export const resolveRequest = (input: {
       before: thread.version,
       after: saved.version,
     })
+    return Result.succeed(viewThread(db, saved))
+  })
+
+/** A broker corrects the customer's file directly, without a request. The log says who did it, not what it says. */
+export const editProfile = (input: { readonly threadId: ThreadId; readonly brokerId: BrokerId; readonly field: string; readonly value: string }) =>
+  command('editProfile', (db, date): Result.Result<ThreadView, NotFound | UnknownBroker> => {
+    const now = date.toISOString()
+    const who = findBroker(db, input.brokerId)
+    if (Result.isFailure(who)) return Result.fail(who.failure)
+    const found = findThread(db, input.threadId)
+    if (Result.isFailure(found)) return Result.fail(found.failure)
+    const [broker, thread] = [who.success, found.success]
+    const label = editField(db, now, customerKey(db, thread.id), input.field, maskPii(input.value).text)
+    if (label === null) return Result.fail(new NotFound({ message: 'That line does not exist.' }))
+    const saved = saveThread(db, now, thread, {})
+    rebaseDrafts(db, saved)
+    if (thread.state._tag !== 'OptedOut') {
+      addMessage(db, now, { thread, channel: thread.channel, sender: 'system', senderName: 'BrokerDesk', body: `${broker.name} updated “${label}” on file.` })
+    }
+    record(db, now, { threadId: thread.id, actor: broker.name, event: 'PROFILE_EDITED', detail: `${broker.name} updated “${label}” on file.`, before: thread.version, after: saved.version })
     return Result.succeed(viewThread(db, saved))
   })
 

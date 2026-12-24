@@ -68,6 +68,27 @@ export function fileRequest(db: SqlExecutor, now: string, threadId: ThreadId, re
   )
 }
 
+function writeField(db: SqlExecutor, now: string, key: string, field: Field, value: string): void {
+  db.exec(
+    `INSERT INTO profile (customer_key, field, value, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT (customer_key, field) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    key,
+    field,
+    value,
+    now,
+  )
+}
+
+const isField = (field: string): field is Field => Object.hasOwn(LABELS, field)
+
+/** A broker's own correction. Null when that line does not exist, otherwise its name. */
+export function editField(db: SqlExecutor, now: string, key: string, field: string, value: string): string | null {
+  if (!isField(field)) return null
+  // One item per line, without blank ones.
+  writeField(db, now, key, field, value.split('\n').map((line) => line.trim()).filter((line) => line !== '').join('\n'))
+  return LABELS[field]
+}
+
 /** Writes the approved change and says what is on file now. */
 export function applyToProfile(db: SqlExecutor, now: string, key: string, summary: string, detail: string, covers: string): string {
   const effect = EFFECTS[summary]
@@ -81,14 +102,7 @@ export function applyToProfile(db: SqlExecutor, now: string, key: string, summar
       : effect.how === 'add'
         ? [...lines.filter((line) => line.toLowerCase() !== wanted), detail].join('\n')
         : lines.filter((line) => !line.toLowerCase().includes(wanted) && !wanted.includes(line.toLowerCase())).join('\n')
-  db.exec(
-    `INSERT INTO profile (customer_key, field, value, updated_at) VALUES (?, ?, ?, ?)
-     ON CONFLICT (customer_key, field) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    key,
-    effect.field,
-    value,
-    now,
-  )
+  writeField(db, now, key, effect.field, value)
   return `${LABELS[effect.field]} on file: ${value === '' ? 'none' : value.replaceAll('\n', ', ')}.`
 }
 

@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { useState } from 'react'
-import type { CustomerRecord, ServiceRequest } from '../../domain/model'
+import type { CustomerRecord, ProfileField, ServiceRequest } from '../../domain/model'
 import { colors } from '../../styles/tokens.stylex'
 import { Badge, Button, Card, TextArea, type Tone } from '../ui'
 
@@ -9,6 +9,7 @@ const s = stylex.create({
   label: { fontSize: 14, color: colors.muted },
   value: { margin: 0, whiteSpace: 'pre-line', overflowWrap: 'anywhere' },
   top: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8, fontWeight: 600, fontSize: 15 },
+  line: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   buttons: { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 },
 })
 
@@ -20,8 +21,10 @@ const STATUS: Record<ServiceRequest['status'], { label: string; tone: Tone }> = 
 
 type Decide = (id: string, decision: 'approve' | 'decline', detail: string) => void
 
-/** Requests and what is on file. With `onRequest` the reader is a broker and can decide. */
-export function RecordCards({ record, onRequest }: { record: CustomerRecord; onRequest?: Decide }) {
+type Edit = (field: string, value: string) => Promise<boolean>
+
+/** Requests and what is on file. With `onRequest` and `onEdit` the reader is a broker and can decide and correct it. */
+export function RecordCards({ record, onRequest, onEdit }: { record: CustomerRecord; onRequest?: Decide; onEdit?: Edit }) {
   return (
     <>
       {record.requests.length > 0 && (
@@ -47,13 +50,43 @@ export function RecordCards({ record, onRequest }: { record: CustomerRecord; onR
         <ul {...stylex.props(s.list)}>
           {record.profile.map((f) => (
             <li key={f.field}>
-              <span {...stylex.props(s.label)}>{f.label}</span>
-              <p {...stylex.props(s.value)}>{f.value === '' ? 'Nothing yet' : f.value}</p>
+              <Line field={f} {...(onEdit === undefined ? {} : { onEdit })} />
             </li>
           ))}
         </ul>
       </Card>
     </>
+  )
+}
+
+function Line({ field, onEdit }: { field: ProfileField; onEdit?: Edit }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const [isSaving, setSaving] = useState(false)
+  const save = async () => {
+    if (draft === null || onEdit === undefined) return
+    setSaving(true)
+    if (await onEdit(field.field, draft)) setDraft(null)
+    setSaving(false)
+  }
+  if (draft !== null) {
+    return (
+      <>
+        <TextArea label={field.label} rows={2} maxLength={400} value={draft} autoFocus onChange={(e) => setDraft(e.target.value)} />
+        <div {...stylex.props(s.buttons)}>
+          <Button kind="primary" disabled={isSaving} onClick={() => void save()}>Save</Button>
+          <Button disabled={isSaving} onClick={() => setDraft(null)}>Cancel</Button>
+        </div>
+      </>
+    )
+  }
+  return (
+    <div {...stylex.props(s.line)}>
+      <div>
+        <span {...stylex.props(s.label)}>{field.label}</span>
+        <p {...stylex.props(s.value)}>{field.value === '' ? 'Nothing yet' : field.value}</p>
+      </div>
+      {onEdit !== undefined && <Button aria-label={`Edit ${field.label.toLowerCase()}`} onClick={() => setDraft(field.value)}>Edit</Button>}
+    </div>
   )
 }
 

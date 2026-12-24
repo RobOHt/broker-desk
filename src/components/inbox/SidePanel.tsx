@@ -23,7 +23,7 @@ const s = stylex.create({
 /** Steps that say nothing a broker needs. The full log keeps them. */
 const ROUTINE = new Set(['AVA_ASKED_AI', 'AVA_REPLY_SENT', 'AI_ANSWERED', 'CHAT_OPENED'])
 
-export function SidePanel({ view, onRequest, ...owner }: OwnerActions & { view: ThreadView; onRequest: (id: string, decision: 'approve' | 'decline', detail: string) => void }) {
+export function SidePanel({ view, onRequest, onEdit, ...owner }: OwnerActions & { view: ThreadView; onRequest: (id: string, decision: 'approve' | 'decline', detail: string) => void; onEdit: (field: string, value: string) => Promise<boolean> }) {
   const { thread, events } = view
   const who = whoIsInCharge(thread.state, owner.brokers)
   const activity = events.filter((e) => !ROUTINE.has(e.event)).slice(-5).toReversed()
@@ -42,7 +42,7 @@ export function SidePanel({ view, onRequest, ...owner }: OwnerActions & { view: 
 
 
 
-      <RecordCards record={view.record} onRequest={onRequest} />
+      <RecordCards record={view.record} onRequest={onRequest} onEdit={onEdit} />
 
       {activity.length > 0 && (
       <Card title="Activity">
