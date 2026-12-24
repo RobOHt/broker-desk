@@ -79,7 +79,6 @@ Because the site is public and I pay for each answer, there are limits: 60 answe
 
 Each command is one SQLite transaction. A refused command changes nothing except the history, which records the refusal. Database triggers stop history rows from being edited or deleted.
 
-Each visitor gets a private copy of the demo through a random HttpOnly cookie. There is no reset. A copy is deleted after 24 idle hours.
 
 | File | Job |
 | --- | --- |
@@ -159,7 +158,7 @@ When Ava pings, a banner drops down in the broker's app. There are no push notif
 - **Anyone can sign in as a broker** and read the customers' chats. That is on purpose, so people can try both sides, and the page says so. A real version needs an approved list of brokers and licence checks.
 - One shared office for everyone. There are no separate brokerages.
 - One person can still create many copies by clearing cookies. Requests are limited to 600 a minute per network.
-- Messages in the open chats go to OpenRouter and an AI provider. The request only allows providers that do not collect the data, but this is a demo, so don't type anything private.
+- Messages in the open chats go to OpenRouter and an AI provider. The request only allows providers that do not collect the data, but this is an early version, so don't type anything private.
 - Approved changes are saved in BrokerDesk only. There is no connection to an insurer or a broker management system.
 - No real text messages. The channels are labels.
 - Only Ontario driver's licence and payment card formats are hidden.
