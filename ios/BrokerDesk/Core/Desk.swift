@@ -114,6 +114,11 @@ final class Desk {
         alert = BrokerAlert(threadId: new.id, customer: new.customerName, text: text, isPing: new.ping != nil && new.ping != old?.ping)
     }
 
+    func editProfile(_ field: String, to value: String, on id: String) async {
+        guard let me else { return }
+        await perform("editProfile", ["threadId": id, "brokerId": me.id, "field": field, "value": value], thread: id)
+    }
+
     func seePing(_ id: String) async { await perform("seePing", ["threadId": id], thread: id) }
 
     private func forget(_ id: String) {

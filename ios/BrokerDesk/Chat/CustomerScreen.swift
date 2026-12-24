@@ -156,6 +156,8 @@ private struct RecordSheet: View {
 
 struct RecordSections: View {
     let record: CustomerRecord
+    /// Given to brokers only.
+    var save: ((_ field: String, _ value: String) async -> Void)?
 
     var body: some View {
         if !record.requests.isEmpty {
@@ -175,17 +177,59 @@ struct RecordSections: View {
             }
         }
         Section("On file") {
-            ForEach(record.profile) { field in
+            ForEach(record.profile) { ProfileRow(field: $0, save: save) }
+        }
+    }
+
+    private static let words: [ServiceRequest.Status: (String, Color)] = [.pending: ("Waiting", .orange), .approved: ("Approved", .green), .declined: ("Declined", .red)]
+}
+
+/// One line of the file. A broker can change it in place.
+private struct ProfileRow: View {
+    let field: CustomerRecord.Field
+    let save: ((_ field: String, _ value: String) async -> Void)?
+    @State private var text: String?
+    @State private var isSaving = false
+
+    var body: some View {
+        if text != nil {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(field.label).font(.subheadline).foregroundStyle(.secondary)
+                TextField(field.label, text: Binding(get: { text ?? "" }, set: { text = $0 }), axis: .vertical)
+                    .lineLimit(1...6)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("profileField")
+                HStack {
+                    Button("Save") {
+                        isSaving = true
+                        Task {
+                            await save?(field.field, text ?? "")
+                            isSaving = false
+                            text = nil
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color("ButtonFill"))
+                    Button("Cancel") { text = nil }.buttonStyle(.bordered)
+                }
+                .disabled(isSaving)
+            }
+        } else {
+            HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(field.label).font(.subheadline).foregroundStyle(.secondary)
                     Text(field.value.isEmpty ? "Nothing yet" : field.value)
                 }
                 .accessibilityElement(children: .combine)
+                if save != nil {
+                    Spacer()
+                    Button("Edit") { text = field.value }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Edit \(field.label.lowercased())")
+                }
             }
         }
     }
-
-    private static let words: [ServiceRequest.Status: (String, Color)] = [.pending: ("Waiting", .orange), .approved: ("Approved", .green), .declined: ("Declined", .red)]
 }
 
 private struct Suggestions: View {

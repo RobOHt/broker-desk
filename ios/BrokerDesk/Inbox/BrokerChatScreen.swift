@@ -209,6 +209,7 @@ private struct ApprovalCard: View {
 /// The policy, the open request and what happened, newest first.
 private struct DetailsSheet: View {
     let view: ThreadView
+    @Environment(Desk.self) private var desk
     @Environment(\.dismiss) private var dismiss
 
     /// Steps that say nothing a broker needs.
@@ -217,7 +218,7 @@ private struct DetailsSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                RecordSections(record: view.record)
+                RecordSections(record: view.record) { field, value in await desk.editProfile(field, to: value, on: view.thread.id) }
                 Section("Activity") {
                     ForEach(view.events.reversed().filter { !Self.routine.contains($0.event) }) { event in
                         VStack(alignment: .leading, spacing: 2) {

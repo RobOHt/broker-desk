@@ -209,6 +209,15 @@ final class BrokerDeskUITests: XCTestCase {
         app.buttons["Details"].tap()
         XCTAssert(app.staticTexts["On file"].waitForExistence(timeout: 5))
         shot("details")
+        let car = "\(Int.random(in: 2000...2026)) Golf"
+        app.buttons["Edit address"].tap()
+        let field = app.descendants(matching: .any)["profileField"].firstMatch
+        XCTAssert(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(car)
+        shot("edit")
+        app.buttons["Save"].tap()
+        XCTAssert(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", car)).firstMatch.waitForExistence(timeout: 8))
         app.buttons["Done"].tap()
         app.buttons["Give back to Ava"].tap()
         XCTAssert(takeOver.waitForExistence(timeout: 8))
