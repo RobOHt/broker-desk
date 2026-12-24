@@ -176,8 +176,10 @@ struct ThreadSummary: Codable, Identifiable, Sendable {
     let title: String?
     /// A request a broker still has to decide on.
     let pendingRequest: String?
+    /// Why Ava pinged the brokers. Nil once a broker has seen it.
+    let ping: String?
 
-    var needsAttention: Bool { state.needsBroker || pendingRequest != nil }
+    var needsAttention: Bool { ping != nil || state.needsBroker || pendingRequest != nil }
 }
 
 struct ThreadView: Codable, Sendable {
@@ -186,6 +188,7 @@ struct ThreadView: Codable, Sendable {
     let drafts: [Draft]
     let approvals: [Approval]
     let events: [AuditEvent]
+    let ping: String?
     let record: CustomerRecord
 
     var pendingRequests: [ServiceRequest] { record.requests.filter { $0.threadId == thread.id && $0.status == .pending } }
@@ -195,7 +198,7 @@ struct ThreadView: Codable, Sendable {
             id: thread.id, customerName: thread.customerName, covers: thread.policy.covers, state: thread.state,
             version: thread.version, updatedAt: thread.updatedAt,
             lastMessage: messages.last { $0.sender != .system }?.body,
-            title: messages.first { $0.sender == .customer }?.body, pendingRequest: pendingRequests.first?.summary)
+            title: messages.first { $0.sender == .customer }?.body, pendingRequest: pendingRequests.first?.summary, ping: ping)
     }
 
     var isAvaBusy: Bool { drafts.contains { $0.status == .thinking || $0.status == .typing } }

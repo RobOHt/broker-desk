@@ -25,7 +25,7 @@ const s = stylex.create({
 
 const PRIORITY = { NeedsBroker: 0, AvaHandling: 1, BrokerHandling: 1, OptedOut: 2 } as const
 
-const rank = (t: ThreadSummary) => (t.pendingRequest !== null ? 0 : PRIORITY[t.state._tag])
+const rank = (t: ThreadSummary) => (t.ping !== null || t.pendingRequest !== null ? 0 : PRIORITY[t.state._tag])
 
 export function ChatList(props: {
   title?: string
@@ -58,7 +58,9 @@ export function ChatList(props: {
               >
                 <span {...stylex.props(s.top)}>
                   <span {...stylex.props(s.oneLine)}>{props.own ? (t.title ?? 'New chat') : t.customerName}</span>
-                  {props.live && !props.own && t.pendingRequest !== null ? (
+                  {props.live && !props.own && t.ping !== null ? (
+                    <Badge tone="bad">Ping</Badge>
+                  ) : props.live && !props.own && t.pendingRequest !== null ? (
                     <Badge tone="warn">Request</Badge>
                   ) : (
                     <Badge tone={who.tone}>{t.state._tag === 'NeedsBroker' ? 'Waiting' : who.name.split(' ')[0]}</Badge>

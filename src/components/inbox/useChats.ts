@@ -43,7 +43,7 @@ export function useChats(options: {
     const lastMessage = next.messages.findLast((m) => m.sender !== 'system')?.body ?? null
     const title = next.messages.find((m) => m.sender === 'customer')?.body ?? null
     const pendingRequest = next.record.requests.find((r) => r.threadId === id && r.status === 'pending')?.summary ?? null
-    const summary = { id, customerName, scenarioId, state, version, updatedAt, covers: policy.covers, lastMessage, title, pendingRequest }
+    const summary = { id, customerName, scenarioId, state, version, updatedAt, covers: policy.covers, lastMessage, title, pendingRequest, ping: next.ping }
     setThreads((list) => (list.some((t) => t.id === id) ? list.map((t) => (t.id === id ? summary : t)) : [summary, ...list]))
   }, [])
 

@@ -1,11 +1,11 @@
 import * as fc from 'fast-check'
 import { describe, expect, test, vi } from 'vitest'
-import { AI_ACTIONS, buildPrompt, groundedDetail, parseChoice, problemWith } from '../src/domain/ava-ai'
+import { AI_ACTIONS, buildPrompt, groundedDetail, problemWith } from '../src/domain/ava-ai'
 import { CHANGE_SUMMARIES } from '../src/domain/decide'
 import * as Desk from '../src/domain/desk'
 import { SAM } from '../src/domain/chats'
 import { migrate } from '../src/domain/sql'
-import { askAva } from '../src/server/ava-client'
+import { TOOL_NAMES, askAva } from '../src/server/ava-agent'
 import { createNodeSql } from '../src/server/node-sqlite'
 import { networkOf } from '../src/server/visitor'
 import { makeDesk } from './helpers'
@@ -86,7 +86,7 @@ describe('when the AI is late, down or interrupted', () => {
     expect(avaLines(after)).toHaveLength(1)
   })
 
-  test.each(['fails', 'never answers'])('the script answers when it %s', async (how) => {
+  test.each(['fails', 'never answers'])('when it %s, Ava says so and pings a broker', async (how) => {
     const desk = makeDesk({ ai: true })
     const chat = await desk.run(desk.customer(await desk.openChat(), 'I bought a new car'))
     if (how === 'fails') await desk.aiSays(null)
@@ -96,9 +96,10 @@ describe('when the AI is late, down or interrupted', () => {
       expect((await desk.run(Desk.settleDrafts)).changed).toEqual([chat.thread.id])
     }
     const waiting = await desk.read(chat)
-    expect(waiting.thread.request._tag).toBe('NeedsDetail')
+    expect(waiting.thread.request._tag).toBe('NoRequest')
+    expect(waiting.ping).toContain('could not answer')
     await desk.finishTyping()
-    expect((await desk.read(chat)).messages.at(-1)).toMatchObject({ sender: 'ava', note: 'Scripted backup reply' })
+    expect((await desk.read(chat)).messages.at(-1)).toMatchObject({ sender: 'ava', body: expect.stringContaining('having trouble answering'), note: 'The AI could not answer' })
   })
 
   test('a second answer to the same message changes nothing', async () => {
@@ -120,7 +121,7 @@ describe('when the AI is late, down or interrupted', () => {
     expect(turns[0]!.prompt.messages.at(-1)?.content).toBe('hello\nmy dog ate my couch')
   })
 
-  test('after the daily limit, Ava uses her script', async () => {
+  test('after the daily limit, Ava says so and pings a broker', async () => {
     const desk = makeDesk({ ai: true })
     let chat = await desk.openChat()
     for (let i = 0; i < Desk.AI_TURNS_PER_DAY; i++) chat = await desk.run(desk.customer(chat, 'hello'))
@@ -185,7 +186,7 @@ describe('the second check on its words', () => {
   ])('allows: %s', (reply) => expect(say(reply)).toBeNull())
   describe('after a request was sent', () => {
     const filed = { _tag: 'Filed' as const, summary: 'Change the address', ticketId: 'CHG-123456', filedAt: '' }
-    const after = (reply: string) => problemWith({ action: 'reply', change: null, reply }, filed)
+    const after = (reply: string) => problemWith({ action: 'reply', change: null, reply }, { request: filed })
     test.each([
       'A broker will review it, and it isn’t approved yet.',
       'Your request was sent. The number is CHG-123456.',
@@ -195,15 +196,27 @@ describe('the second check on its words', () => {
     test.each(['A broker will call you tomorrow.', 'A broker will review it and call you today.', 'Your address has been changed.', 'It is approved.', 'It is not covered.', 'Your pink card has been sent.', 'You’re covered at the new place.'])('still stops: %s', (reply) =>
       expect(after(reply)).not.toBeNull())
     test('the same request is not started twice, a different one is fine', () => {
-      expect(problemWith({ action: 'start_change', change: 'Change the address', reply: 'Sure!' }, filed)).not.toBeNull()
-      expect(problemWith({ action: 'start_change', change: 'Add a car', reply: 'Sure!' }, filed)).toBeNull()
+      expect(problemWith({ action: 'start_change', change: 'Change the address', reply: 'Sure!' }, { request: filed })).not.toBeNull()
+      expect(problemWith({ action: 'start_change', change: 'Add a car', reply: 'Sure!' }, { request: filed })).toBeNull()
     })
   })
 
-  test('a change must be on the list', () => {
-    expect(parseChoice('{"action":"start_change","change":"Give a refund","reply":"ok"}')).toBeNull()
-    expect(problemWith({ action: 'start_change', change: null, reply: 'ok' })).not.toBeNull()
+  test('a change must say which one', () => expect(problemWith({ action: 'start_change', change: null, reply: 'ok' })).not.toBeNull())
+
+  test('a number is fine only if it is on file or the customer wrote it', () => {
+    const reply = (text: string, known: string) => problemWith({ action: 'reply', change: null, reply: text }, { known })
+    expect(reply('You have a 2021 Honda Civic on file.', 'Cars: 2021 Honda Civic')).toBeNull()
+    expect(reply('Your policy number is DEMO-9999.', 'policy number DEMO-4410')).not.toBeNull()
   })
+
+  test('she may say she pinged a broker only if she did', () => {
+    const reply = (ping: string | null) => problemWith({ action: 'reply', change: null, reply: 'I’m sorry. I’ve pinged a broker so they can take a look.', ping })
+    expect(reply('Accident')).toBeNull()
+    expect(reply(null)).toBe('claimed something was done')
+  })
+
+  test('the same message is never sent twice in a row', () =>
+    expect(problemWith({ action: 'reply', change: null, reply: 'Is there anything else?' }, { lastReply: 'Is there anything else' })).toBe('repeated the last message'))
 })
 
 test('the AI never sees a code or a private number', async () => {
@@ -222,32 +235,84 @@ test('the AI never sees a code or a private number', async () => {
   expect(prompt).not.toContain('95310')
 })
 
-describe('calling the AI service', () => {
-  const prompt = { system: 's', messages: [], request: { _tag: 'NoRequest' as const } }
-  const answer = (content: string, finish_reason = 'stop', status = 200) =>
-    vi.fn(async () => Response.json({ choices: [{ finish_reason, message: { content } }] }, { status })) as unknown as typeof fetch
-  const good = '{"action":"reply","change":null,"reply":"Hi there!"}'
+describe('the agent', () => {
+  const prompt = { system: 's', messages: [{ role: 'user' as const, content: 'hello' }], request: { _tag: 'NoRequest' as const }, lastReply: null, customerName: 'Ana Lee' }
+  type Turn = string | { readonly tool: string; readonly args?: object }
+  /** Plays the model: one answer per call. */
+  const model = (turns: ReadonlyArray<Turn>, status = 200, sameId?: string) => {
+    const left = [...turns]
+    return vi.fn(async (_url: unknown, init?: RequestInit) => {
+      void init
+      const turn = left.shift() ?? 'Out of lines.'
+      const message = typeof turn === 'string' ? { role: 'assistant', content: turn } : { role: 'assistant', content: null, tool_calls: [{ id: crypto.randomUUID(), type: 'function', function: { name: turn.tool, arguments: JSON.stringify(turn.args ?? {}) } }] }
+      return Response.json({ id: sameId ?? crypto.randomUUID(), object: 'chat.completion', created: 1, model: 'm', choices: [{ index: 0, finish_reason: typeof turn === 'string' ? 'stop' : 'tool_calls', message }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }, { status })
+    })
+  }
+  const run = (fetcher: ReturnType<typeof model>, lookUp = async () => 'Phone or email: nothing on file\nCars: 2021 Honda Civic') =>
+    askAva(prompt, 'k', { fetcher: fetcher as unknown as typeof fetch, lookUp })
+  const sent = (fetcher: ReturnType<typeof model>, call: number) => JSON.parse(String(fetcher.mock.calls[call]![1]!.body)) as { tools: Array<{ function: { name: string } }>; messages: Array<{ role: string; content: unknown }> }
 
-  test('wording that breaks a rule gets one more try, with the reason', async () => {
-    const replies = ['{"action":"reply","change":null,"reply":"You are covered."}', good]
-    const fetcher = vi.fn(async () => Response.json({ choices: [{ finish_reason: 'stop', message: { content: replies.shift() } }] }))
-    expect(await askAva(prompt, 'k', { fetcher: fetcher as unknown as typeof fetch })).toMatchObject({ ok: true, choice: { reply: 'Hi there!' } })
-    expect(fetcher).toHaveBeenCalledTimes(2)
-    expect(String((fetcher.mock.calls[1] as unknown as [string, RequestInit])[1].body)).toContain('promised coverage')
+  test('she gets exactly our tools: no files, no shell, no helpers', async () => {
+    const fetcher = model(['Hi there!'])
+    expect(await run(fetcher)).toMatchObject({ ok: true, choice: { action: 'reply', reply: 'Hi there!' } })
+    expect(sent(fetcher, 0).tools.map((t) => t.function.name).toSorted()).toEqual([...TOOL_NAMES].toSorted())
   })
 
-  test('a good answer comes back', async () => expect(await askAva(prompt, 'k', { fetcher: answer(good) })).toMatchObject({ ok: true, choice: { reply: 'Hi there!' } }))
+  test('she looks something up, then answers from it', async () => {
+    const fetcher = model([{ tool: 'look_up_customer' }, 'There is no email on file. You drive a 2021 Honda Civic.'])
+    expect(await run(fetcher)).toMatchObject({ ok: true, steps: ['looked up the customer'], choice: { action: 'reply' } })
+    expect(JSON.stringify(sent(fetcher, 1).messages)).toContain('nothing on file')
+  })
+
+  test('a planned change ends her turn, and nothing is written by the tool', async () => {
+    const fetcher = model([{ tool: 'request_change', args: { change: 'Change the address', detail: '5 Elm Ave', opening: 'Congrats on the move!' } }])
+    expect(await run(fetcher)).toMatchObject({ ok: true, choice: { action: 'start_change', change: 'Change the address', detail: '5 Elm Ave', reply: 'Congrats on the move!' } })
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
+  test('she can ping a broker and keep talking', async () => {
+    const fetcher = model([{ tool: 'ping_broker', args: { reason: 'Car accident on the 401' } }, 'I’m so sorry. I’ve pinged a broker. Is anyone hurt?'])
+    expect(await run(fetcher)).toMatchObject({ ok: true, choice: { action: 'reply', ping: 'Car accident on the 401' } })
+  })
+
+  test('a ping is never lost because of bad wording', async () => {
+    const fetcher = model([{ tool: 'ping_broker', args: { reason: 'Crash, neck pain' } }, 'A broker will call you soon.', 'Someone will call you.'])
+    const answer = await run(fetcher)
+    expect(answer).toMatchObject({ ok: true, choice: { action: 'reply', ping: 'Crash, neck pain' } })
+    expect(answer.ok && answer.choice.reply).toContain('911')
+  })
+
+  test.each([['coverage', 'coverage_question'], ['person', 'wants_person']])('handing over for %s', async (reason, action) =>
+    expect(await run(model([{ tool: 'hand_to_broker', args: { reason } }]))).toMatchObject({ ok: true, choice: { action } }))
+
+  test('wording that breaks a rule gets one more try, with the reason', async () => {
+    const fetcher = model(['You are covered.', 'Would you like a broker to look at that?'])
+    expect(await run(fetcher)).toMatchObject({ ok: true, choice: { reply: 'Would you like a broker to look at that?' } })
+    expect(JSON.stringify(sent(fetcher, 1).messages)).toContain('promised coverage')
+    expect((await run(model(['You are covered.', 'Yes, you are covered.']))).ok).toBe(false)
+  })
+
+  test('our own note to the AI can never reach a customer', async () =>
+    expect(await run(model(['You are covered.', 'Fine.'], 200, 'same'))).toMatchObject({ ok: false }))
+
+  test('a built-in tool she was not given is refused', async () => {
+    const fetcher = model([{ tool: 'write_file', args: { file_path: '/x', content: 'y' } }, 'Hi there!'])
+    const answer = await run(fetcher)
+    if (answer.ok) expect(answer.steps).toEqual([])
+    if (fetcher.mock.calls.length > 1) expect(JSON.stringify(sent(fetcher, 1).messages)).toMatch(/not (?:a valid|available|allowed|found)|error|excluded|unknown/i)
+  })
+
+  test('going in circles ends', async () =>
+    expect((await run(model(Array<Turn>(40).fill({ tool: 'look_up_customer' })))).ok).toBe(false))
+
   test.each([
-    ['out of money', answer('', 'stop', 402)],
-    ['too many requests', answer('', 'stop', 429)],
-    ['server error', answer('', 'stop', 500)],
-    ['not JSON', answer('Hi there!')],
-    ['cut short', answer(good, 'length')],
-    ['breaks a rule', answer('{"action":"reply","change":null,"reply":"You are covered."}')],
-    ['no network', vi.fn(async () => { throw new TypeError('no network') }) as unknown as typeof fetch],
+    ['out of money', model([''], 402)],
+    ['too many requests', model([''], 429)],
+    ['server error', model([''], 500)],
+    ['no network', vi.fn(async () => { throw new TypeError('no network') }) as unknown as ReturnType<typeof model>],
   ])('%s becomes a value, not a crash', async (_name, fetcher) => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
-    expect((await askAva(prompt, 'k', { fetcher })).ok).toBe(false)
+    expect((await run(fetcher)).ok).toBe(false)
     quiet.mockRestore()
   })
 })

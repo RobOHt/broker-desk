@@ -329,6 +329,8 @@ export const ThreadSummary = Schema.Struct({
   title: Schema.NullOr(Schema.String),
   /* A request a broker still has to decide on. */
   pendingRequest: Schema.NullOr(Schema.String),
+  /* Why Ava pinged the brokers. Null once a broker has seen it. */
+  ping: Schema.NullOr(Schema.String),
 })
 export type ThreadSummary = typeof ThreadSummary.Type
 
@@ -338,6 +340,7 @@ export const ThreadView = Schema.Struct({
   drafts: Schema.Array(Draft),
   approvals: Schema.Array(Approval),
   events: Schema.Array(AuditEvent),
+  ping: Schema.NullOr(Schema.String),
   record: CustomerRecord,
 })
 export type ThreadView = typeof ThreadView.Type

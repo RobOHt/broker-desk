@@ -9,7 +9,7 @@ const ask = (text: string, request: RequestState = { _tag: 'NoRequest' }, pick =
   decideInbound(
     { customerName: 'Owen Fraser', state: { _tag: 'AvaHandling' }, request, policy: CHATS.owen_new.policy },
     { text, pii: [], channel: 'imessage' },
-    { now, newCode: '5678', newTicket: 'CHG-TEST', pick, lastReply },
+    { now, newCode: '5678', newTicket: 'CHG-TEST', pick, lastReply, openDocuments: null },
   )
 const replyTo = (...args: Parameters<typeof ask>) => {
   const decision = ask(...args)
@@ -56,6 +56,20 @@ test('after sending a request, "what next?" gets its status', () => {
   expect(replyTo('what next?', filed)).toMatchObject({ request: filed, body: expect.stringContaining('CHG-1') })
 })
 
+test.each(['a truck just crashed into my car and my neck hurts', 'someone hit me on the 401', 'my car is on fire', 'I was rear-ended by a new car', 'my truck was stolen'])(
+  'without the AI, "%s" gets the safety message and pings the brokers',
+  (text) => {
+    const decision = replyTo(text)
+    expect(decision.body).toContain('911')
+    expect(decision.ping).toBeDefined()
+    expect(decision.request._tag).toBe('NoRequest')
+  },
+)
+
+test('ordinary news does not look like an accident', () => {
+  for (const text of ['I bought a new car', 'I moved to 5 Hurtsville Rd', 'thanks']) expect(replyTo(text).ping).toBeUndefined()
+})
+
 describe('while a code is waiting', () => {
   test('the right code files it', () => expect(replyTo('yes 1234', waiting).request).toMatchObject({ _tag: 'Filed', status: 'pending' }))
   test('a wrong code files nothing', () => expect(replyTo('YES 0000', waiting).request).toMatchObject({ _tag: 'AwaitingCode', attemptsLeft: 2 }))
@@ -65,7 +79,7 @@ describe('while a code is waiting', () => {
 })
 
 test('small talk varies, has no blanks left, and never repeats itself', () => {
-  for (const text of ['hey', 'thanks', 'my dog ate my couch', 'why?', 'this is ridiculous', 'I had a crash', 'too expensive', 'are you a robot']) {
+  for (const text of ['hey', 'thanks', 'my dog ate my couch', 'why?', 'this is ridiculous', 'too expensive', 'are you a robot']) {
     const lines = new Set([0, 0.2, 0.4, 0.6, 0.8, 0.99].map((pick) => replyTo(text, undefined, pick).body))
     expect(lines.size).toBeGreaterThan(1)
     for (const line of lines) {

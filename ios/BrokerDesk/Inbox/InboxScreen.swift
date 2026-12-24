@@ -50,6 +50,20 @@ struct InboxScreen: View {
                 }
             }
         }
+        .overlay(alignment: .top) {
+            if let alert = desk.alert {
+                AlertBanner(alert: alert) {
+                    selected = alert.threadId
+                    desk.alert = nil
+                } dismiss: {
+                    desk.alert = nil
+                }
+                .id(alert.id)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: desk.alert)
+        .sensoryFeedback(.warning, trigger: desk.alert?.id) { _, new in new != nil }
     }
 
     @ViewBuilder private func section(_ title: String, _ threads: [ThreadSummary]) -> some View {
@@ -66,6 +80,42 @@ struct InboxScreen: View {
                         }
                 }
             }
+        }
+    }
+}
+
+/// Drops down over any broker screen. Tap to open the chat, swipe up to put it away.
+private struct AlertBanner: View {
+    let alert: BrokerAlert
+    let open: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 12) {
+                Image(systemName: alert.isPing ? "bell.badge.fill" : "hand.raised.fill")
+                    .font(.title3)
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(alert.isPing ? Color.red : Color("ButtonFill"), in: .circle)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(alert.isPing ? "Ava pinged you about \(alert.customer)" : alert.customer).font(.headline).lineLimit(1)
+                    Text(alert.text).font(.subheadline).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 26))
+        .padding(.horizontal, 12)
+        .frame(maxWidth: 520)
+        .gesture(DragGesture(minimumDistance: 10).onEnded { if $0.translation.height < 0 { dismiss() } })
+        .accessibilityIdentifier("alertBanner")
+        .task {
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled { dismiss() }
         }
     }
 }
@@ -109,6 +159,7 @@ private struct InboxRow: View {
     }
 
     private var status: (text: String, symbol: String, color: Color) {
+        if let ping = thread.ping { return ("Ava pinged: \(ping)", "bell.badge.fill", .red) }
         if let request = thread.pendingRequest { return ("Request: \(request)", "tray.and.arrow.down.fill", .accentColor) }
         return switch thread.state {
         case .ava: ("Ava is answering", "sparkles", .accentColor)

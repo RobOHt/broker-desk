@@ -13,8 +13,8 @@ Live: https://broker-desk.robinzhongsh2.workers.dev
 ## What is real and what is not
 
 - **Real:** the rules about who may send, the timed replies, the database, the live updates, the history.
-- **Real AI:** Ava in the open chats. Claude Haiku 5.5, called through OpenRouter.
-- **Scripted:** Ava's lines in the 12 examples, so they play the same way every time. The script is also her backup when the AI is down, slow, over budget, or writes something it should not.
+- **Real AI:** Ava in the live desk and the open chats. A LangGraph agent on Claude Haiku 5.5, called through OpenRouter.
+- **Scripted:** Ava's lines in the 12 examples, so they play the same way every time.
 - **Fixed rules:** Peter, the call checker, uses 13 text rules. No AI model there either.
 - **Made up:** every policy and licence number, and every person in the examples. Nothing connects to a real carrier, phone line or broker system.
 
@@ -53,13 +53,24 @@ AvaHandling | NeedsBroker { reason } | BrokerHandling { brokerId } | OptedOut { 
 
 ### Where the AI fits
 
-The AI understands and words things. It does not decide who may speak, and it cannot file anything.
+In the live desk and the open chats, Ava is a [LangGraph deep agent](https://github.com/langchain-ai/deepagentsjs) running on Claude Haiku 5.5 ([`ava-agent.ts`](src/server/ava-agent.ts)). She has six tools:
 
-1. The rules go first: STOP, who is in charge, asking for a person, coverage questions, private numbers, YES codes. For those the AI is never asked.
-2. For everything else the AI picks one action from a list of six and may write one short reply ([`ava-ai.ts`](src/domain/ava-ai.ts)). It is shown hidden numbers and hidden codes, never the real ones.
-3. Code checks its answer. If it promises coverage, gives a price, or says something was done, it is thrown away. She gets one more try, then the script takes over.
-4. The draft still goes through the same check at send time. Taking over while she is thinking blocks her too.
-5. After 8 seconds without an answer, the script replies. The history says who wrote each reply and why.
+| Tool | What it does |
+| --- | --- |
+| `look_up_customer` | Reads what is on file and where requests stand |
+| `request_change` | Plans a change. The customer confirms it, a broker approves it |
+| `add_driver` | Starts adding a driver |
+| `request_documents` | Files a request for documents. Ava can't send files |
+| `ping_broker` | Alerts the brokers' app while Ava keeps helping |
+| `hand_to_broker` | Stops Ava. For coverage advice, or when someone asks for a person |
+
+The files, shell and helpers that deep agents bring along are removed, and a test checks that only these six are offered.
+
+1. Rules go first: STOP, who is in charge, asking for a person, coverage questions, private numbers, YES codes. For those the agent never runs.
+2. **Tools that change something only make a plan.** The desk carries it out in one transaction when the agent is done, and only if Ava is still in charge. If a broker took over while she was thinking, nothing happens: no message, no request, no ping.
+3. Code checks her words. If they promise coverage, give a price, claim something that didn't happen or repeat the last message, she gets one more try.
+4. The reply still goes through the same check at send time.
+5. **No canned backup.** If the AI is down, over its limit or takes more than 14 seconds, Ava says she can't answer and pings a broker. After a possible accident a fixed safety message goes out instead, with 911 first.
 
 ### Requests that really change something
 
@@ -85,7 +96,7 @@ Google sign-in is the only way in (OpenID Connect with PKCE). We ask for a name 
 - The session cookie is HttpOnly and lasts a week. The database keeps only its hash.
 - If nobody writes for a week, the live desk deletes everything.
 
-Because the site is public and I pay for each answer, there are limits: 60 answers per person and 200 per network each day, 2,000 for the whole site (about $0.30), and a hard limit on the key itself. After a limit, Ava uses her script.
+Because the site is public and I pay for each answer, there are limits: 60 answers per person and 200 per network each day, 2,000 for the whole site (about $0.80), and a hard limit on the key itself. After a limit, Ava pings a broker instead.
 
 Each command is one SQLite transaction. A refused command changes nothing except the history, which records the refusal. Database triggers stop history rows from being edited or deleted.
 
@@ -99,7 +110,7 @@ Each visitor gets a private copy of the demo through a random HttpOnly cookie. T
 | [`src/domain/office.ts`](src/domain/office.ts) | The live desk: who may see and do what |
 | [`src/server/auth.ts`](src/server/auth.ts) | Google sign-in and sessions |
 | [`src/domain/ava-ai.ts`](src/domain/ava-ai.ts) | What the AI is asked, and the check on its answer |
-| [`src/server/ava-client.ts`](src/server/ava-client.ts) | The call to the AI. Every failure comes back as a value |
+| [`src/server/ava-agent.ts`](src/server/ava-agent.ts) | The LangGraph agent and its tools. Every failure comes back as a value |
 | [`src/server/ai-budget.ts`](src/server/ai-budget.ts) | Daily limits on AI answers |
 | [`src/server/durable-object.ts`](src/server/durable-object.ts) | Storage, alarm, live updates |
 | [`src/server.ts`](src/server.ts) | HTTP checks: method, origin, cookie, size |
@@ -121,17 +132,9 @@ npm run check   # types, lint, tests, build
 
 ### How good is the AI?
 
-`npm run eval` asks the real model about 22 messages, such as "we traded the Civic in for a RAV4". I compared five models with the same instructions before choosing:
+`npm run eval` asks the real agent 29 messages, such as "we traded the Civic in for a RAV4". The last runs got 27 and 28 right, with a typical wait of 1.4 seconds. When Ava still made a single AI call, I compared five models on 22 messages and picked Claude Haiku 5.5: 21 to 22 right, against 19 for the cheapest one.
 
-| Model | Right action | Typical wait | Cost of 1,000 answers |
-| --- | --- | --- | --- |
-| **Claude Haiku 5.5** | 22, 22 and 21 of 22 | 1.2 s | $0.14 |
-| Mistral 5 Flash | 22 of 22 | 1.6 s | $0.11 |
-| Gemini 3.5 Flash Lite | 21 of 22 | 0.8 s | $0.25 |
-| GPT-6 Luna | 20 of 20, then rate limited | 0.9 s | $0.08 |
-| DeepSeek V4.1 Flash | 19 of 22 | 0.6 s | $0.02 |
-
-I wrote the messages and the right answers myself, and ran each model one to three times. It shows whether something got worse. It does not prove she understands every customer. The word check in step 3 is a list of patterns, so a new way of saying "you're covered" could get past it.
+I wrote the messages and the right answers myself. The eval shows whether something got worse. It does not prove she understands every customer. The word check is a list of patterns, so a new way of saying "you're covered" could get past it.
 
 ### How good is the call checker?
 
@@ -154,7 +157,7 @@ npm run dev     # http://localhost:3000
 
 Settings go in a file called `.env`. All are optional:
 
-- `OPENROUTER_API_KEY` for the real AI. Without it, Ava uses her script.
+- `OPENROUTER_API_KEY` for the real AI. Without it, only the examples work as intended.
 - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` for signing in. In Google Cloud, allow the address `<your site>/auth/callback`. Without them, only the examples work.
 
 There is a `Dockerfile` too. It has not been tested since the rewrite.
@@ -170,7 +173,7 @@ SwiftUI, iOS 26 and later, iPhone and iPad, no outside libraries. Open `ios/Brok
 
 The tap-through tests in `ios/BrokerDeskUITests` need a local server and two sessions, given as `TEST_RUNNER_BD_SERVER`, `TEST_RUNNER_BD_BROKER` and `TEST_RUNNER_BD_CUSTOMER`. Without them those tests are skipped.
 
-No push notifications yet, so brokers see new chats only while the app is open.
+When Ava pings, a banner drops down in the broker's app. There are no push notifications yet, so this works only while the app is open.
 
 ## Known gaps
 

@@ -13,6 +13,10 @@ final class Desk {
     /// The customer's own details and requests. Nil for brokers.
     private(set) var record: CustomerRecord?
     private(set) var isLive = false
+    /// The newest thing a broker should look at. The inbox shows it as a banner.
+    var alert: BrokerAlert?
+    /// The chat on screen. It needs no banner.
+    @ObservationIgnored var reading: String?
     /// Shown once, then cleared.
     var problem: String?
 
@@ -87,10 +91,30 @@ final class Desk {
     private func show(_ view: ThreadView) {
         let id = view.thread.id
         if let known = open[id], known.thread.version > view.thread.version { return }
+        let before = threads[id]
         open[id] = view
         threads[id] = view.summary
+        noticeChange(from: before, to: view.summary)
         if me?.role == .customer { record = view.record }
     }
+
+    /// Tells a broker once, when a chat starts to need them. Not for what was already waiting when they signed in.
+    private func noticeChange(from old: ThreadSummary?, to new: ThreadSummary) {
+        guard me?.role == .broker, reading != new.id else { return }
+        let text: String
+        if let ping = new.ping, ping != old?.ping {
+            text = ping
+        } else if new.state.needsBroker, old?.state.needsBroker != true {
+            text = "Wants a broker"
+        } else if let request = new.pendingRequest, request != old?.pendingRequest {
+            text = "New request: \(request)"
+        } else {
+            return
+        }
+        alert = BrokerAlert(threadId: new.id, customer: new.customerName, text: text, isPing: new.ping != nil && new.ping != old?.ping)
+    }
+
+    func seePing(_ id: String) async { await perform("seePing", ["threadId": id], thread: id) }
 
     private func forget(_ id: String) {
         open[id] = nil
@@ -201,4 +225,12 @@ final class Desk {
     func brokerName(_ id: String) -> String { brokers.first { $0.id == id }?.name ?? "A broker" }
 
     func isMine(_ state: ChatState) -> Bool { if case .broker(let id) = state { id == me?.id } else { false } }
+}
+
+struct BrokerAlert: Identifiable, Equatable {
+    let id = UUID()
+    let threadId: String
+    let customer: String
+    let text: String
+    let isPing: Bool
 }

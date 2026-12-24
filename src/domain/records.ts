@@ -1,5 +1,6 @@
 import { Schema } from 'effect'
-import { ServiceRequest, type CustomerRecord, type ProfileField, type RequestState, type ThreadId } from './model'
+import { DOCUMENTS } from './decide'
+import { ServiceRequest, type CustomerRecord, type ProfileField, type ThreadId } from './model'
 import type { SqlExecutor } from './sql'
 
 /* What the brokerage has on file, and the requests that change it. All of it runs inside a caller's transaction. */
@@ -55,7 +56,7 @@ export function readRecord(db: SqlExecutor, key: string, covers: string): Custom
   return { profile, requests }
 }
 
-export function fileRequest(db: SqlExecutor, now: string, threadId: ThreadId, request: Extract<RequestState, { _tag: 'Filed' }>): void {
+export function fileRequest(db: SqlExecutor, now: string, threadId: ThreadId, request: { readonly ticketId: string; readonly summary: string; readonly detail?: string | undefined }): void {
   db.exec(
     `INSERT INTO requests (id, thread_id, customer_key, summary, detail, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
     request.ticketId,
@@ -91,8 +92,29 @@ export function applyToProfile(db: SqlExecutor, now: string, key: string, summar
   return `${LABELS[effect.field]} on file: ${value === '' ? 'none' : value.replaceAll('\n', ', ')}.`
 }
 
-export function summaryExtras(db: SqlExecutor, threadId: string): { title: string | null; pendingRequest: string | null } {
+/** A second ping while the first is unseen only updates the reason. */
+export function ping(db: SqlExecutor, now: string, threadId: string, reason: string): void {
+  const changed = db.exec('UPDATE pings SET reason = ? WHERE thread_id = ? AND seen_at IS NULL RETURNING seq', reason, threadId)
+  if (changed.length === 0) db.exec('INSERT INTO pings (thread_id, reason, created_at) VALUES (?, ?, ?)', threadId, reason, now)
+}
+
+export const seePings = (db: SqlExecutor, now: string, threadId: string): void => {
+  db.exec('UPDATE pings SET seen_at = ? WHERE thread_id = ? AND seen_at IS NULL', now, threadId)
+}
+
+export function openPing(db: SqlExecutor, threadId: string): string | null {
+  const reason = db.exec('SELECT reason FROM pings WHERE thread_id = ? AND seen_at IS NULL ORDER BY seq DESC LIMIT 1', threadId)[0]?.reason
+  return typeof reason === 'string' ? reason : null
+}
+
+/** A document request a broker has not handled yet. */
+export function openDocuments(db: SqlExecutor, threadId: string): string | null {
+  const id = db.exec(`SELECT id FROM requests WHERE customer_key = ? AND summary = ? AND status = 'pending' ORDER BY seq DESC LIMIT 1`, customerKey(db, threadId), DOCUMENTS)[0]?.id
+  return typeof id === 'string' ? id : null
+}
+
+export function summaryExtras(db: SqlExecutor, threadId: string): { title: string | null; pendingRequest: string | null; ping: string | null } {
   const title = db.exec(`SELECT body FROM messages WHERE thread_id = ? AND sender = 'customer' ORDER BY seq LIMIT 1`, threadId)[0]?.body
   const pending = db.exec(`SELECT summary FROM requests WHERE thread_id = ? AND status = 'pending' ORDER BY seq DESC LIMIT 1`, threadId)[0]?.summary
-  return { title: typeof title === 'string' ? title : null, pendingRequest: typeof pending === 'string' ? pending : null }
+  return { title: typeof title === 'string' ? title : null, pendingRequest: typeof pending === 'string' ? pending : null, ping: openPing(db, threadId) }
 }

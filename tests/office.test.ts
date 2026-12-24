@@ -224,6 +224,50 @@ test('a car is added to the list, and the AI hears about it', async () => {
   expect(JSON.stringify(await office.run(Desk.pendingTurns))).toContain('2021 Honda Civic, 2024 RAV4')
 })
 
+test('asking for proof of insurance files a real request, once, and never claims an email went out', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  const noor = office.join('n', 'Noor S', 'broker')
+  await office.ask(ana, 'I need proof of insurance')
+  await office.aiSays({ action: 'send_documents', reply: '' })
+  const seen = await office.as(noor, 'getDesk', {})
+  expect(seen.threads[0]).toMatchObject({ pendingRequest: 'Send documents' })
+  const threadId = seen.threads[0]!.id
+  const draft = (await office.as(noor, 'getThread', { threadId })).drafts.at(-1)!.body
+  expect(draft).toContain('nothing has been sent yet')
+  expect(draft).not.toMatch(/email/i)
+
+  await office.ask(ana, 'where is my proof of insurance')
+  await office.aiSays({ action: 'send_documents', reply: '' })
+  const after = await office.as(noor, 'getThread', { threadId })
+  expect(after.record.requests).toHaveLength(1)
+  expect(after.drafts.at(-1)!.body).toContain('still with the brokers')
+})
+
+test('a ping reaches every broker and goes away when one looks', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  const noor = office.join('n', 'Noor S', 'broker')
+  const { thread } = await office.ask(ana, 'someone hit me on the 401')
+  await office.aiSays({ reply: 'I’ve pinged a broker. Is anyone hurt?', ping: 'Accident on the 401' })
+  expect((await office.as(noor, 'getDesk', {})).threads[0]).toMatchObject({ ping: 'Accident on the 401', state: { _tag: 'AvaHandling' } })
+  expect((await office.as(ana, 'getThread', { threadId: thread.id })).ping).toBeNull()
+  expect(await office.refusal(ana, 'seePing', { threadId: thread.id })).toBe('NotAllowed')
+  expect((await office.as(noor, 'seePing', { threadId: thread.id })).ping).toBeNull()
+})
+
+test('no ping goes out if a broker took over while she was thinking', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  const noor = office.join('n', 'Noor S', 'broker')
+  const { thread } = await office.ask(ana, 'I moved')
+  const [turn] = await office.run(Desk.pendingTurns)
+  await office.as(noor, 'takeOver', { threadId: thread.id, expectedVersion: thread.version, brokerId: 'n' as never })
+  await office.run(Desk.finishTurn(turn!.draftId, { ok: true, model: 'Test AI', ms: 1, choice: { action: 'send_documents', change: null, reply: '', ping: 'x' } }))
+  const after = await office.as(noor, 'getThread', { threadId: thread.id })
+  expect(after).toMatchObject({ ping: null, record: { requests: [] } })
+})
+
 test('chats are kept per person, and an empty one is reused', async () => {
   const office = makeOffice()
   const [ana, ben] = [office.join('a', 'Ana Lee', 'customer'), office.join('b', 'Ben Wu', 'customer')]

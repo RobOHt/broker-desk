@@ -49,6 +49,14 @@ export const SCHEMA: ReadonlyArray<string> = [
     updated_at TEXT NOT NULL,
     PRIMARY KEY (customer_key, field)
   )`,
+  `CREATE TABLE IF NOT EXISTS pings (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    seen_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_pings_thread ON pings(thread_id, seen_at)`,
   // Counted per person, so deleting a chat does not give a new allowance.
   `CREATE TABLE IF NOT EXISTS ai_turns (who TEXT NOT NULL, at TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS idx_ai_turns ON ai_turns(who, at)`,

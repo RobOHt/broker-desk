@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers'
 
-/** For the whole site. At about $0.00015 an answer, a full day costs around $0.30. */
+/** For the whole site. An answer takes one to three model calls, about $0.0004, so a full day costs around $0.80. */
 export const SITE_PER_DAY = 2000
 /** For one network, so clearing cookies does not give a new allowance. */
 export const NETWORK_PER_DAY = 200
@@ -12,7 +12,7 @@ export class AiBudgetDO extends DurableObject {
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS used (day TEXT NOT NULL, who TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (day, who))')
   }
 
-  /** Takes one answer from today's budget. False means Ava must use her script. */
+  /** Takes one answer from today's budget. False means Ava pings a broker instead. */
   take(network: string): boolean {
     const { sql } = this.ctx.storage
     const day = new Date().toISOString().slice(0, 10)

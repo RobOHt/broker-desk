@@ -4,7 +4,7 @@ declare namespace Cloudflare {
     durableNamespaces: 'BrokerWorkspaceDO' | 'AiBudgetDO' | 'OfficeDO'
   }
   interface Env {
-    /** Missing or empty means Ava uses her script. */
+    /** Without it there is no AI, and only the fixed example lines work. */
     readonly OPENROUTER_API_KEY?: string
     /** Both missing means nobody can sign in. The examples still work. */
     readonly GOOGLE_CLIENT_ID?: string

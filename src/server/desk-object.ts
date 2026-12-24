@@ -1,9 +1,9 @@
 import { DurableObject, exports } from 'cloudflare:workers'
 import { Layer, ManagedRuntime } from 'effect'
-import { AiEnabled, finishTurn, nextDraftDue, pendingTurns, settleDrafts } from '../domain/desk'
+import { AiEnabled, finishTurn, lookUpCustomer, nextDraftDue, pendingTurns, settleDrafts } from '../domain/desk'
 import type { HttpResult, Run } from '../domain/router'
 import { createCloudflareSql, sqlLayer, type SqlExecutor } from '../domain/sql'
-import { askAva } from './ava-client'
+import { askAva } from './ava-agent'
 import { LiveUpdates } from './live-updates'
 import { NETWORK_HEADER } from './visitor'
 
@@ -99,12 +99,12 @@ export abstract class DeskObject extends DurableObject {
   private async think(network: string): Promise<void> {
     const turns = (await this.runtime.runPromise(pendingTurns)).filter((turn) => !this.asking.has(turn.draftId))
     await Promise.all(
-      turns.map(async ({ draftId, prompt }) => {
+      turns.map(async ({ draftId, threadId: chat, prompt }) => {
         this.asking.add(draftId)
         try {
           const allowed = await exports.AiBudgetDO.getByName('site').take(network)
           const answer = allowed
-            ? await askAva(prompt, this.env.OPENROUTER_API_KEY ?? '')
+            ? await askAva(prompt, this.env.OPENROUTER_API_KEY ?? '', { lookUp: () => this.runtime.runPromise(lookUpCustomer(chat)) })
             : { ok: false as const, why: 'Today’s AI limit is used up.' }
           const threadId = await this.runtime.runPromise(finishTurn(draftId, answer))
           if (threadId === null) return

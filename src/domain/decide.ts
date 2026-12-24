@@ -61,7 +61,11 @@ export interface DecideContext {
   readonly pick: number
   /** Ava's last message in this chat. */
   readonly lastReply: string | null
+  /** The number of a document request a broker has not handled yet. */
+  readonly openDocuments: string | null
 }
+
+export const DOCUMENTS = 'Send documents'
 
 /* `Silent` has no reply field, so a silent outcome cannot carry a message. */
 export type Decision =
@@ -80,6 +84,10 @@ export type Decision =
       readonly body: string
       readonly request: RequestState
       readonly note: string | null
+      /** Why the brokers should look now. */
+      readonly ping?: string
+      /** A request that needs no code, because it changes nothing. */
+      readonly file?: { readonly ticketId: string; readonly summary: string; readonly detail: string }
     }
 
 export const CODE_TTL_MS = 10 * 60 * 1000
@@ -92,7 +100,7 @@ const PERSON = /\b(?:real|actual)\s+(?:person|human)\b|\b(?:talk|speak|chat)\s+(
 const COVERAGE =
   /\b(?:am\s+i\s+(?:\w+\s+)?covered|are\s+we\s+(?:\w+\s+)?covered|will\s+(?:i|we|it|that)\s+be\s+covered|is\s+.{1,40}\s+covered|(?:does|do|will)\s+(?:my|the|this)\s+(?:policy|insurance)\s+cover|should\s+(?:i|we)\s+(?:add|drop|get|buy|increase|lower|raise|remove)|(?:do|would)\s+you\s+recommend|what\s+limit|bind\s+(?:it|coverage|tonight|now|today)|add\s+(?:overland|flood|sewer|collision|comprehensive|earthquake)|am\s+i\s+eligible)\b/i
 const ADD_DRIVER = /\badd\b.{1,60}\b(?:driver|(?:car|auto)\s*(?:insurance|policy)?|policy)\b/i
-const DOCUMENTS = /\b(?:documents?|paperwork|pink\s+(?:card|slip)|proof\s+of\s+insurance|copy\s+of\s+my\s+policy)\b/i
+const WANTS_DOCUMENTS = /\b(?:documents?|paperwork|pink\s+(?:card|slip)|proof\s+of\s+insurance|copy\s+of\s+my\s+policy)\b/i
 
 export const CHANGE_SUMMARIES = [
   'Change the address',
@@ -148,20 +156,20 @@ const CHANGES: ReadonlyArray<{ readonly match: RegExp; readonly summary: ChangeS
   },
 ]
 
+/** Something bad happened. This comes before every kind of request: "a truck hit my car" is not a new truck. */
+const ACCIDENT =
+  /\b(?:accidents?|crash(?:ed|es)?|collision|rear[\s-]?ended|totall?ed|hit\s+(?:me|us|my|a|by)|got\s+hit|stolen|theft|broke\s+in(?:to)?|(?:on|caught)\s+fire|injur(?:y|ed|ies)|hurts?|bleeding|ambulance|damaged?|leak(?:s|ed|ing)?)\b/i
+
+/** Always the same words, checked by a person, because they matter most. */
+export const accidentReply = (customerName: string): string =>
+  `I’m so sorry, ${firstName(customerName)}. Is everyone safe? If anyone may be hurt, please call 911 first. I’ve pinged the brokers about this, and you can keep telling me what happened here.`
+
 const BARE_YES = /^\s*(?:yes|yeah|yep|yup|sure|ok|okay|confirm|do it|go ahead)\b[^\d]{0,20}$/i
 const NEVER_MIND = /\b(?:never\s?mind|forget\s+it|changed\s+my\s+mind|cancel\s+(?:that|it|this|my\s+request))\b|^\s*no\b.{0,15}$/i
 const NEW_CODE = /\b(?:new|another|lost|resend|send|forgot|what(?:['’]s|\s+is|\s+was)?)\b.{0,20}\bcode\b/i
 
 /** Scripted small talk for anything the rules don't know. No line promises coverage or an action. */
 const SMALL_TALK: ReadonlyArray<{ readonly match: RegExp; readonly lines: ReadonlyArray<string> }> = [
-  {
-    match: /\b(?:accident|crash(?:ed)?|hit\s+(?:me|my|a)|stolen|theft|broke\s+in|fire|leak(?:ing)?|damaged?)\b/i,
-    lines: [
-      'I’m sorry, {name}. First, is everyone safe? If anyone is hurt, please call 911 before anything else.',
-      'That sounds stressful, {name}. When did it happen, and do you have any photos?',
-      'Oh no, {name}. Tell me where it happened and what was damaged. A broker can go through the next steps with you.',
-    ],
-  },
   {
     match: /\b(?:price|cost|expensive|cheaper|discount|rate|premium|quote|how\s+much)\b/i,
     lines: [
@@ -229,10 +237,10 @@ function choose(lines: ReadonlyArray<string>, ctx: DecideContext): string {
   return from[Math.min(from.length - 1, Math.floor(ctx.pick * from.length))] ?? ''
 }
 
+const firstName = (name: string) => name.split(' ')[0] ?? name
 const isPrivateChannel = (channel: Channel) => channel === 'imessage' || channel === 'web'
 /** Where to send a private number. The signed-in web chat is private already. */
 const privately = (channel: Channel) => (channel === 'web' ? 'here. I hide it before it’s saved' : 'on iMessage, so it stays private')
-const firstName = (name: string) => name.split(' ')[0] ?? name
 
 function citationsFor(text: string): ReadonlyArray<string> {
   if (/water|flood|basement|sump|sewer/i.test(text)) return ['cit_riba_s2', 'cit_overland_water']
@@ -333,6 +341,10 @@ function decideForAva(
     }
   }
 
+  if (ACCIDENT.test(text)) {
+    return { _tag: 'AvaReplies', event: 'ACCIDENT', body: accidentReply(thread.customerName), request, note: null, ping: 'Possible accident, damage or injury' }
+  }
+
   const change = CHANGES.find((c) => c.match.test(text))
   if (request._tag === 'NeedsDetail') {
     if (NEVER_MIND.test(text)) return reply('REQUEST_DROPPED', 'No problem, I dropped that request. Nothing was sent.', { _tag: 'NoRequest' })
@@ -344,7 +356,7 @@ function decideForAva(
   if (change !== undefined) return askForDetail(change.summary, choose(change.openings, ctx))
 
   if (ADD_DRIVER.test(text)) return addDriver(inbound.channel)
-  if (DOCUMENTS.test(text)) return sendDocuments(thread)
+  if (WANTS_DOCUMENTS.test(text)) return sendDocuments(thread, ctx)
 
   if (request._tag === 'Filed' && /\?|\b(?:next|now|when|status|update|how\s+long|go\s+through)\b/i.test(text)) {
     return reply('REQUEST_STATUS', requestStatus(request))
@@ -381,13 +393,17 @@ const addDriver = (channel: Channel): Decision => ({
   note: null,
 })
 
-const sendDocuments = (thread: ChatFacts): Decision => ({
-  _tag: 'AvaReplies',
-  event: 'DOCUMENTS_REQUESTED',
-  body: `I’ll email the documents for policy ${thread.policy.number} to the address on file.`,
-  request: thread.request,
-  note: null,
-})
+/** Ava can't send files, so she asks a person and says so. */
+const sendDocuments = (thread: ChatFacts, ctx: DecideContext): Decision => {
+  const base = { _tag: 'AvaReplies', event: 'DOCUMENTS_REQUESTED', request: thread.request, note: null } as const
+  return ctx.openDocuments === null
+    ? {
+        ...base,
+        body: `I’ve asked the brokers for your documents for policy ${thread.policy.number}. The request number is ${ctx.newTicket}. A broker has to send them, so nothing has been sent yet.`,
+        file: { ticketId: ctx.newTicket, summary: DOCUMENTS, detail: `Proof of insurance for policy ${thread.policy.number}` },
+      }
+    : { ...base, body: `Your documents request, ${ctx.openDocuments}, is still with the brokers. Nothing has been sent yet. Would you like to talk to a broker now?` }
+}
 
 /* ------------------------------------------------------------------ *
  * Where the AI fits
@@ -399,7 +415,22 @@ const sendDocuments = (thread: ChatFacts): Decision => ({
  * rules above, and the AI is never asked.
  */
 export const aiMayHelp = (decision: Decision): boolean =>
-  decision._tag === 'AvaReplies' && ['SMALL_TALK', 'REQUEST_STATUS', 'REQUEST_STARTED', 'DOCUMENTS_REQUESTED', 'DETAIL_RECEIVED', 'DETAIL_MISSING'].includes(decision.event)
+  decision._tag === 'AvaReplies' && ['SMALL_TALK', 'REQUEST_STATUS', 'REQUEST_STARTED', 'DOCUMENTS_REQUESTED', 'DETAIL_RECEIVED', 'DETAIL_MISSING', 'ACCIDENT'].includes(decision.event)
+
+/**
+ * The AI is down, too slow or over its limit. Ava does not pretend: she says so and
+ * gets a person. After a crash the safety message goes out, whatever happens.
+ */
+export const couldNotAnswer = (thread: ChatFacts, text: string): Decision => ({
+  _tag: 'AvaReplies',
+  event: 'COULD_NOT_ANSWER',
+  body: ACCIDENT.test(text)
+    ? accidentReply(thread.customerName)
+    : 'Sorry, I’m having trouble answering right now. I’ve pinged a broker, so a person can read this. You can also try again in a minute.',
+  request: thread.request,
+  note: null,
+  ping: ACCIDENT.test(text) ? 'Possible accident, damage or injury' : 'Ava could not answer. Please take a look.',
+})
 
 /** Turns the AI's menu pick into the same decisions the rules make. Its words are used only for small talk and openings. */
 export function decideFromAi(
@@ -416,7 +447,7 @@ export function decideFromAi(
     case 'add_driver':
       return addDriver(channel)
     case 'send_documents':
-      return sendDocuments(thread)
+      return sendDocuments(thread, ctx)
     case 'start_change':
       if (choice.change === null) return null
       return choice.detail

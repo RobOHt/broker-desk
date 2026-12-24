@@ -137,6 +137,7 @@ export function forCustomer(view: ThreadView): ThreadView {
     drafts: view.drafts.filter((d) => d.status === 'thinking' || d.status === 'typing').map((d) => ({ ...d, body: '', source: null })),
     approvals: [],
     events: [],
+    ping: null,
     record: view.record,
   }
 }
@@ -150,7 +151,7 @@ const deskFor = (db: SqlExecutor, me: Person): DeskView => ({
     : Desk.viewWorkspace(db, 'customer_id = ?', me.id)),
 })
 
-const BROKERS_ONLY: ReadonlySet<OfficeProcedure> = new Set(['takeOver', 'handBack', 'brokerReply', 'resolveApproval', 'resolveRequest'])
+const BROKERS_ONLY: ReadonlySet<OfficeProcedure> = new Set(['takeOver', 'handBack', 'brokerReply', 'resolveApproval', 'resolveRequest', 'seePing'])
 const CUSTOMERS_ONLY: ReadonlySet<OfficeProcedure> = new Set(['customerMessage', 'startChat', 'deleteChat'])
 
 type Handlers = { readonly [P in OfficeProcedure]: (input: OfficeInput<P>) => Effect.Effect<OfficeOutput<P>, DeskError, SqlDb> }
@@ -180,6 +181,7 @@ export function officeCall<P extends OfficeProcedure>(me: Person | null, name: P
     brokerReply: (i) => Desk.brokerReply({ ...i, ...asMe }),
     resolveApproval: (i) => Desk.resolveApproval({ ...i, ...asMe }),
     resolveRequest: (i) => Desk.resolveRequest({ ...i, ...asMe }),
+    seePing: (i) => Desk.seePing(i),
     deleteChat: (i) => Effect.andThen(myChat(i.threadId), deleteChat(me, i.threadId)),
   }
   return handlers[name](input)

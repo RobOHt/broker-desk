@@ -148,6 +148,22 @@ final class BrokerDeskUITests: XCTestCase {
         XCTAssert(any(street).waitForExistence(timeout: 10))
     }
 
+    /// Ava pings while the broker is on the list. The banner shows by itself and opens the chat.
+    @MainActor func testPingShowsABanner() async throws {
+        let app = try launch("BD_BROKER")
+        XCTAssert(app.navigationBars["Customers"].waitForExistence(timeout: 10))
+        try await Task.sleep(for: .seconds(2))
+        try await anaSays("a truck just crashed into my car and my neck hurts badly")
+        let banner = app.buttons["alertBanner"]
+        XCTAssert(banner.waitForExistence(timeout: 20))
+        shot("ping-banner")
+        banner.tap()
+        XCTAssert(app.buttons["Got it"].waitForExistence(timeout: 10))
+        shot("ping-card")
+        app.buttons["Got it"].tap()
+        XCTAssert(app.buttons["Got it"].waitForNonExistence(timeout: 10))
+    }
+
     /// Pictures of each screen with content under its bars.
     @MainActor func testScrolledScreens() throws {
         let app = try launch("BD_BROKER")

@@ -11,7 +11,7 @@ import { RecordCards } from '../inbox/RecordCards'
 import { SidePanel } from '../inbox/SidePanel'
 import { useChats } from '../inbox/useChats'
 import { Shell } from '../Shell'
-import { BackLink, Button, Card, ErrorBar } from '../ui'
+import { BackLink, Banner, Button, Card, ErrorBar } from '../ui'
 
 const s = stylex.create({
   bar: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 12 },
@@ -143,7 +143,7 @@ function BrokerDesk({ desk, chatId, onChat, onStale }: Props) {
   }, [threads, desk.brokers, onStale])
 
   const at = (v: ThreadView) => ({ threadId: v.thread.id, expectedVersion: v.thread.version, brokerId: me })
-  const waiting = threads.filter((t) => t.state._tag === 'NeedsBroker' || t.pendingRequest !== null).length
+  const waiting = threads.filter((t) => t.state._tag === 'NeedsBroker' || t.pendingRequest !== null || t.ping !== null).length
   const pending = view?.approvals.find((a) => a.status === 'pending')
   const owner = view !== null && {
     brokers: desk.brokers,
@@ -174,6 +174,11 @@ function BrokerDesk({ desk, chatId, onChat, onStale }: Props) {
           ) : (
             <>
               <BackLink to="/desk">All customers</BackLink>
+              {view.ping !== null && (
+                <Banner tone="warn" onClose={() => void finish(callOffice('seePing', { threadId: view.thread.id }))}>
+                  <strong>Ava pinged you:</strong> {view.ping}
+                </Banner>
+              )}
               <Conversation view={view} brokers={desk.brokers} owner={owner} />
               {pending !== undefined && (
                 <ApprovalCard

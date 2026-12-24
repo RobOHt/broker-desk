@@ -23,12 +23,15 @@ struct BrokerChatScreen: View {
         .navigationTitle(desk.threads[id]?.customerName ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .task { await desk.watch(id) }
+        .onAppear { desk.reading = id }
+        .onDisappear { if desk.reading == id { desk.reading = nil } }
         .sensoryFeedback(.success, trigger: takeovers)
     }
 
     private func chat(_ view: ThreadView) -> some View {
         let thread = view.thread
         return MessageList(view: view, reader: .broker) {
+            if let ping = view.ping { PingCard(reason: ping) { await desk.seePing(id) } }
             ForEach(view.pendingRequests) { RequestCard(request: $0) }
             if let approval = view.approvals.first(where: { $0.status == "pending" }) {
                 ApprovalCard(approval: approval, thread: thread).id(approval.id)
@@ -79,6 +82,35 @@ struct BrokerChatScreen: View {
     }
 }
 
+/// Ava keeps helping, but thinks a person should look.
+private struct PingCard: View {
+    let reason: String
+    let seen: () async -> Void
+    @State private var isBusy = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "bell.badge.fill").foregroundStyle(.red).font(.title3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Ava pinged you").font(.headline)
+                Text(reason).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button("Got it") {
+                isBusy = true
+                Task {
+                    await seen()
+                    isBusy = false
+                }
+            }
+            .buttonStyle(.bordered)
+            .disabled(isBusy)
+        }
+        .padding(16)
+        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 20))
+    }
+}
+
 /// The customer confirmed this with their code. Approving it writes it to their profile.
 private struct RequestCard: View {
     let request: ServiceRequest
@@ -89,14 +121,14 @@ private struct RequestCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label(request.summary, systemImage: "tray.and.arrow.down.fill").font(.headline)
-            Text("Confirmed by the customer. Check it, then approve to save it to their profile.").font(.subheadline).foregroundStyle(.secondary)
+            Text(isDocuments ? "The customer asked for this. Send it first, then mark it done." : "Confirmed by the customer. Check it, then approve to save it to their profile.").font(.subheadline).foregroundStyle(.secondary)
             TextField("Details", text: $detail, axis: .vertical)
                 .lineLimit(1...5)
                 .padding(12)
                 .background(Color(.tertiarySystemBackground), in: .rect(cornerRadius: 12))
                 .accessibilityIdentifier("requestDetail")
             HStack {
-                Button("Approve") { decide(true) }
+                Button(isDocuments ? "Mark as done" : "Approve") { decide(true) }
                     .buttonStyle(.borderedProminent)
                     .tint(Color("ButtonFill"))
                     .disabled(detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -110,6 +142,8 @@ private struct RequestCard: View {
         .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 20))
         .onAppear { if detail.isEmpty { detail = request.detail } }
     }
+
+    private var isDocuments: Bool { request.summary == "Send documents" }
 
     private func decide(_ approve: Bool) {
         isBusy = true

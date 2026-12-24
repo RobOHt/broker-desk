@@ -1,8 +1,8 @@
 import { Clock, Context, Effect, Result, Schema } from 'effect'
-import { buildPrompt, groundedDetail, type AiChoice, type AiPrompt } from './ava-ai'
+import { buildPrompt, describeCustomer, groundedDetail, type AiChoice, type AiPrompt } from './ava-ai'
 import { BROKERS, STARTING_CHATS, templateById, type ChatTemplate } from './chats'
 import { EDWARD_CITATIONS } from './edward-citations'
-import { aiMayHelp, avaMaySend, decideFromAi, decideInbound, transition, type DecideContext, type Decision } from './decide'
+import { aiMayHelp, avaMaySend, couldNotAnswer, decideFromAi, decideInbound, transition, type DecideContext, type Decision } from './decide'
 import {
   AlreadyResolved,
   CustomerOptedOut,
@@ -32,7 +32,7 @@ import {
   type WorkspaceView,
 } from './model'
 import { maskPii } from './privacy'
-import { applyToProfile, customerKey, fileRequest, readRecord, summaryExtras } from './records'
+import { applyToProfile, customerKey, fileRequest, openDocuments, openPing, ping, readRecord, seePings, summaryExtras } from './records'
 import { SCENARIOS } from './scenarios'
 import { migrate, SqlDb, type SqlExecutor, type SqlRow } from './sql'
 
@@ -40,11 +40,11 @@ import { migrate, SqlDb, type SqlExecutor, type SqlRow } from './sql'
 export const TYPING_MS = 3500
 /** Slower in the open chats, so a person has time to step in. */
 export const OPEN_CHAT_TYPING_MS = 9000
-/** How long the AI may think. After this the scripted reply takes over. */
-export const AI_DEADLINE_MS = 8000
+/** How long the AI may think. After this Ava says she can't answer and pings a broker. */
+export const AI_DEADLINE_MS = 14_000
 /** How long Ava "types" a reply the AI wrote. */
 export const AI_TYPING_MS = 7000
-/** AI answers per visitor per day. After that Ava uses her script. */
+/** AI answers per visitor per day. After that Ava pings a broker instead. */
 export const AI_TURNS_PER_DAY = 60
 export const MAX_THREADS = 80
 const MAX_MESSAGES_PER_THREAD = 200
@@ -237,6 +237,7 @@ function viewThread(db: SqlExecutor, thread: Thread): ThreadView {
     drafts: rows('drafts', 50).map((r) => draftFromRow(r)),
     approvals: rows('approvals', 50).map((r) => approvalFromRow(r)),
     events: rows('audit_events', 100).map((r) => eventFromRow(r)),
+    ping: openPing(db, thread.id),
     record: readRecord(db, customerKey(db, thread.id), thread.policy.covers),
   }
 }
@@ -392,11 +393,15 @@ export const customerMessage = (input: {
 
     // Mask first. Nothing below ever sees the real number.
     const masked = maskPii(input.body.trim())
-    const decision = decideInbound(
+    const byRules = decideInbound(
       thread,
       { text: masked.text, pii: masked.found, channel: input.channel },
       decideContext(db, date, thread),
     )
+
+    const forAi = aiEnabled && thread.scenarioId === null && aiMayHelp(byRules)
+    const hasTurns = forAi && aiTurnsToday(db, date, person) < AI_TURNS_PER_DAY
+    const decision = forAi && !hasTurns ? couldNotAnswer(thread, masked.text) : byRules
 
     const say = (note: string | null) =>
       addMessage(db, now, {
@@ -435,7 +440,7 @@ export const customerMessage = (input: {
         break
       }
       case 'AvaReplies': {
-        if (aiEnabled && thread.scenarioId === null && aiMayHelp(decision) && aiTurnsToday(db, date, person) < AI_TURNS_PER_DAY) {
+        if (hasTurns) {
           say(null)
           const saved = saveThread(db, now, thread, {})
           // Two messages in a row get one answer that covers both.
@@ -459,6 +464,8 @@ export const customerMessage = (input: {
         say(decision.note)
         const saved = saveThread(db, now, thread, { request: decision.request })
         if (decision.event === 'REQUEST_FILED' && decision.request._tag === 'Filed') fileRequest(db, now, thread.id, decision.request)
+        if (decision.file !== undefined) fileRequest(db, now, thread.id, decision.file)
+        if (decision.ping !== undefined) ping(db, now, thread.id, decision.ping)
         rebaseDrafts(db, saved)
         db.exec(
           `INSERT INTO drafts (id, thread_id, channel, body, base_version, status, due_at, created_at)
@@ -492,6 +499,7 @@ function decideContext(db: SqlExecutor, now: Date, thread: Pick<Thread, 'id'>): 
     newTicket: `CHG-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
     pick: Math.random(),
     lastReply: typeof last === 'string' ? last : null,
+    openDocuments: openDocuments(db, thread.id),
   }
 }
 
@@ -525,15 +533,33 @@ function promptFor(db: SqlExecutor, thread: Thread): AiPrompt {
 /** Messages waiting for the AI, with exactly what it will be shown. Numbers are already hidden. */
 export const pendingTurns = Effect.gen(function* () {
   const db = yield* SqlDb
-  return db.exec(`SELECT id, thread_id FROM drafts WHERE status = 'thinking' ORDER BY seq`).flatMap((row): Array<{ draftId: string; prompt: AiPrompt }> => {
+  return db.exec(`SELECT id, thread_id FROM drafts WHERE status = 'thinking' ORDER BY seq`).flatMap((row): Array<{ draftId: string; threadId: string; prompt: AiPrompt }> => {
     const found = findThread(db, String(row.thread_id))
     if (Result.isFailure(found) || found.success.state._tag !== 'AvaHandling') return []
-    return [{ draftId: String(row.id), prompt: promptFor(db, found.success) }]
+    return [{ draftId: String(row.id), threadId: found.success.id, prompt: promptFor(db, found.success) }]
   })
 }).pipe(Effect.withSpan('Desk.pendingTurns'))
 
+/** What the look-up tool reads, at the moment Ava asks. */
+export const lookUpCustomer = (id: string) =>
+  Effect.gen(function* () {
+    const found = findThread(yield* SqlDb, id)
+    if (Result.isFailure(found)) return 'This chat was deleted.'
+    const view = viewThread(yield* SqlDb, found.success)
+    return describeCustomer({ record: view.record, policy: found.success.policy })
+  }).pipe(Effect.withSpan('Desk.lookUpCustomer'))
+
+/** A broker saw Ava's ping. */
+export const seePing = (input: { readonly threadId: ThreadId }) =>
+  command('seePing', (db, date): Result.Result<ThreadView, NotFound> => {
+    const found = findThread(db, input.threadId)
+    if (Result.isFailure(found)) return Result.fail(found.failure)
+    seePings(db, date.toISOString(), input.threadId)
+    return Result.succeed(viewThread(db, found.success))
+  })
+
 export type AiAnswer =
-  | { readonly ok: true; readonly choice: AiChoice; readonly model: string; readonly ms: number }
+  | { readonly ok: true; readonly choice: AiChoice; readonly model: string; readonly ms: number; /** The tools she used, in words. */ readonly steps?: ReadonlyArray<string> }
   | { readonly ok: false; readonly why: string }
 
 /**
@@ -567,16 +593,16 @@ function settleTurn(db: SqlExecutor, date: Date, draftId: string, answer: AiAnsw
   const fromAi = answer.ok
     ? decideFromAi(thread, { text, channel: draft.channel }, { ...answer.choice, detail: groundedDetail(answer.choice.detail, theirWords) }, context)
     : null
-  const decision = fromAi ?? decideInbound(thread, { text, pii: [], channel: draft.channel }, context)
-  const source = answer.ok ? `Written by ${answer.model}` : 'Scripted backup reply'
+  const decision = fromAi ?? couldNotAnswer(thread, text)
+  const source = answer.ok ? `Written by ${answer.model}` : 'The AI could not answer'
   record(db, now, {
     threadId: thread.id,
     actor: 'Ava',
     event: answer.ok ? 'AI_ANSWERED' : 'AI_NOT_USED',
     outcome: answer.ok ? 'ok' : 'blocked',
     detail: answer.ok
-      ? `${answer.model} answered in ${(answer.ms / 1000).toFixed(1)} s and picked “${answer.choice.action.replaceAll('_', ' ')}”.`
-      : `${answer.why} Ava used her script instead.`,
+      ? `${answer.model} answered in ${(answer.ms / 1000).toFixed(1)} s. ${answer.steps?.length ? `Steps: ${answer.steps.join(', ')}.` : 'No tools needed.'}`
+      : `${answer.why} Ava said so and pinged the brokers.`,
     before: thread.version,
     after: thread.version,
   })
@@ -588,6 +614,12 @@ function settleTurn(db: SqlExecutor, date: Date, draftId: string, answer: AiAnsw
   }
   if (decision._tag !== 'AvaReplies') throw new Error(`Unexpected ${decision._tag} for a waiting message`)
   const saved = saveThread(db, now, thread, { request: decision.request })
+  if (decision.file !== undefined) fileRequest(db, now, thread.id, decision.file)
+  const reason = (answer.ok ? answer.choice.ping : null) ?? decision.ping
+  if (reason) {
+    ping(db, now, thread.id, reason)
+    record(db, now, { threadId: thread.id, actor: 'Ava', event: 'BROKERS_PINGED', detail: 'Ava pinged the brokers.', before: saved.version, after: saved.version })
+  }
   rebaseDrafts(db, saved)
   db.exec(
     `UPDATE drafts SET status = 'typing', body = ?, source = ?, writing_at = ?, due_at = ? WHERE id = ?`,
@@ -718,6 +750,7 @@ export const takeOver = (input: {
       if (Result.isFailure(version)) return refuse(db, now, thread, who.name, 'TAKE_OVER_REFUSED', version.failure)
 
       const saved = saveThread(db, now, thread, { state: next })
+      seePings(db, now, thread.id)
       addMessage(db, now, {
         thread,
         channel: thread.channel,
@@ -952,7 +985,7 @@ export const resolveRequest = (input: {
 
 /** Really deletes the chat: messages, drafts and requests. The log keeps that it happened, without any text from it. */
 export function eraseThread(db: SqlExecutor, now: string, id: ThreadId, actor: string): void {
-  for (const table of ['messages', 'drafts', 'approvals', 'requests']) db.exec(`DELETE FROM ${table} WHERE thread_id = ?`, id)
+  for (const table of ['messages', 'drafts', 'approvals', 'requests', 'pings']) db.exec(`DELETE FROM ${table} WHERE thread_id = ?`, id)
   db.exec('DELETE FROM threads WHERE id = ?', id)
   record(db, now, { threadId: id, actor, event: 'CHAT_DELETED', detail: 'The customer deleted this chat.' })
 }

@@ -52,6 +52,7 @@ export const contract = {
     input: Schema.Struct({ requestId: text(40), brokerId: BrokerId, decision: Schema.Literals(['approve', 'decline']), detail: optionalText(200) }),
     output: ThreadView,
   },
+  seePing: { mutates: true, input: Schema.Struct({ threadId: ThreadId }), output: ThreadView },
   listCalls: { mutates: false, input: Schema.Struct({}), output: Schema.Struct({ calls: Schema.Array(CallSummary) }) },
   getCall: { mutates: false, input: Schema.Struct({ callId: CallId }), output: CallDetail },
   scoreCall: {
@@ -108,6 +109,7 @@ export const officeContract = {
   brokerReply: contract.brokerReply,
   resolveApproval: contract.resolveApproval,
   resolveRequest: contract.resolveRequest,
+  seePing: contract.seePing,
 } as const
 export type OfficeProcedure = keyof typeof officeContract
 export type OfficeInput<P extends OfficeProcedure> = (typeof officeContract)[P]['input']['Type']
