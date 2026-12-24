@@ -208,7 +208,7 @@ test('a declined request changes nothing', async () => {
   const threadId = (await office.as(ana, 'getDesk', {})).threads[0]!.id
   const request = await sendRequest(office, ana, threadId, 'I bought a 2024 RAV4', { change: 'Add a car', detail: '2024 RAV4' })
   const after = await office.as(noor, 'resolveRequest', { requestId: request.id, brokerId: 'n' as never, decision: 'decline', detail: '' })
-  expect(onFile(after, 'vehicles')).toBe('2021 Honda Civic')
+  expect(onFile(after, 'vehicles')).toBe('')
   expect(after.messages.at(-1)?.body).toContain('Nothing was changed')
 })
 
@@ -219,9 +219,9 @@ test('a car is added to the list, and the AI hears about it', async () => {
   const threadId = (await office.as(ana, 'getDesk', {})).threads[0]!.id
   const request = await sendRequest(office, ana, threadId, 'I bought a 2024 RAV4', { change: 'Add a car', detail: '2024 RAV4' })
   const after = await office.as(noor, 'resolveRequest', { requestId: request.id, brokerId: 'n' as never, decision: 'approve', detail: '' })
-  expect(onFile(after, 'vehicles')).toBe('2021 Honda Civic\n2024 RAV4')
+  expect(onFile(after, 'vehicles')).toBe('2024 RAV4')
   await office.as(ana, 'customerMessage', { threadId, channel: 'web', body: 'thanks' })
-  expect(JSON.stringify(await office.run(Desk.pendingTurns))).toContain('2021 Honda Civic, 2024 RAV4')
+  expect(JSON.stringify(await office.run(Desk.pendingTurns))).toContain('2024 RAV4')
 })
 
 test('asking for proof of insurance files a real request, once, and never claims an email went out', async () => {
@@ -242,6 +242,20 @@ test('asking for proof of insurance files a real request, once, and never claims
   const after = await office.as(noor, 'getThread', { threadId })
   expect(after.record.requests).toHaveLength(1)
   expect(after.drafts.at(-1)!.body).toContain('still with the brokers')
+})
+
+test('nobody gets a made-up policy, and old chats lose theirs', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  const noor = office.join('n', 'Noor S', 'broker')
+  await office.ask(ana, 'am I covered for a flood?')
+  office.db.exec('UPDATE threads SET policy = ?', JSON.stringify({ carrier: 'Maple Mutual', number: 'DEMO-4410', covers: '2021 Honda Civic', coverages: [] }))
+  office.db.exec(`INSERT INTO profile (customer_key, field, value, updated_at) VALUES ('a', 'vehicles', ?, 'x')`, '2021 Honda Civic\n2024 RAV4')
+  initOffice(office.db)
+  const threadId = (await office.as(noor, 'getDesk', {})).threads[0]!.id
+  const view = await office.as(noor, 'getThread', { threadId })
+  expect(onFile(view, 'vehicles')).toBe('2024 RAV4')
+  expect(JSON.stringify([view, await office.as(ana, 'getDesk', {}), await office.run(Desk.lookUpCustomer(threadId))])).not.toMatch(/civic|maple|demo/i)
 })
 
 test('a ping reaches every broker and goes away when one looks', async () => {

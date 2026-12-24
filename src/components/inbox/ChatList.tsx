@@ -1,6 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
 import type { Broker, ThreadId, ThreadSummary } from '../../domain/model'
-import { SCENARIOS } from '../../domain/scenarios'
 import { colors, media, radii } from '../../styles/tokens.stylex'
 import { Badge, Card } from '../ui'
 import { whoIsInCharge } from './labels'
@@ -28,9 +27,7 @@ const PRIORITY = { NeedsBroker: 0, AvaHandling: 1, BrokerHandling: 1, OptedOut: 
 const rank = (t: ThreadSummary) => (t.ping !== null || t.pendingRequest !== null ? 0 : PRIORITY[t.state._tag])
 
 export function ChatList(props: {
-  title?: string
-  /** Shows what was said last, with chats that wait for a broker on top. */
-  live?: boolean
+  title: string
   /** The customer's own list: named after what they asked. */
   own?: boolean
   empty?: string
@@ -39,11 +36,10 @@ export function ChatList(props: {
   activeId: ThreadId | null
   onOpen: (id: ThreadId) => void
 }) {
-  const threads = props.live
-    ? props.threads.toSorted((a, b) => (props.own ? 0 : rank(a) - rank(b)) || b.updatedAt.localeCompare(a.updatedAt))
-    : props.threads
+  // Chats that wait for a broker come first.
+  const threads = props.threads.toSorted((a, b) => (props.own ? 0 : rank(a) - rank(b)) || b.updatedAt.localeCompare(a.updatedAt))
   return (
-    <Card title={props.title ?? 'Open chats'}>
+    <Card title={props.title}>
       {threads.length === 0 && props.empty !== undefined && <p {...stylex.props(s.empty)}>{props.empty}</p>}
       <ul {...stylex.props(s.list)}>
         {threads.map((t) => {
@@ -58,15 +54,15 @@ export function ChatList(props: {
               >
                 <span {...stylex.props(s.top)}>
                   <span {...stylex.props(s.oneLine)}>{props.own ? (t.title ?? 'New chat') : t.customerName}</span>
-                  {props.live && !props.own && t.ping !== null ? (
+                  {!props.own && t.ping !== null ? (
                     <Badge tone="bad">Ping</Badge>
-                  ) : props.live && !props.own && t.pendingRequest !== null ? (
+                  ) : !props.own && t.pendingRequest !== null ? (
                     <Badge tone="warn">Request</Badge>
                   ) : (
                     <Badge tone={who.tone}>{t.state._tag === 'NeedsBroker' ? 'Waiting' : who.name.split(' ')[0]}</Badge>
                   )}
                 </span>
-                <span {...stylex.props(s.sub, props.live && s.oneLine)}>{props.live ? (t.lastMessage ?? '') : (SCENARIOS.find((x) => x.id === t.scenarioId)?.title ?? t.covers)}</span>
+                <span {...stylex.props(s.sub, s.oneLine)}>{t.lastMessage ?? ''}</span>
               </button>
             </li>
           )

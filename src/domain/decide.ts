@@ -249,6 +249,9 @@ function citationsFor(text: string): ReadonlyArray<string> {
 }
 
 function proposedCoverageReply(customerName: string, text: string, policy: Policy): string {
+  if (policy.carrier === '') {
+    return `Hi ${firstName(customerName)}, thanks for asking. I want to check the exact wording of your policy before I answer that. Nothing changes on your policy until we both confirm it in writing. Can I call you today?`
+  }
   const topic = /flood|water|basement|sewer|sump/i.test(text) ? /water|flood|sewer/i : null
   const relevant = topic === null ? [] : policy.coverages.filter((c) => topic.test(c.name))
   const facts = relevant
@@ -393,14 +396,16 @@ const addDriver = (channel: Channel): Decision => ({
   note: null,
 })
 
+const forPolicy = (thread: ChatFacts) => (thread.policy.number === '' ? '' : ` for policy ${thread.policy.number}`)
+
 /** Ava can't send files, so she asks a person and says so. */
 const sendDocuments = (thread: ChatFacts, ctx: DecideContext): Decision => {
   const base = { _tag: 'AvaReplies', event: 'DOCUMENTS_REQUESTED', request: thread.request, note: null } as const
   return ctx.openDocuments === null
     ? {
         ...base,
-        body: `I’ve asked the brokers for your documents for policy ${thread.policy.number}. The request number is ${ctx.newTicket}. A broker has to send them, so nothing has been sent yet.`,
-        file: { ticketId: ctx.newTicket, summary: DOCUMENTS, detail: `Proof of insurance for policy ${thread.policy.number}` },
+        body: `I’ve asked the brokers for your documents${forPolicy(thread)}. The request number is ${ctx.newTicket}. A broker has to send them, so nothing has been sent yet.`,
+        file: { ticketId: ctx.newTicket, summary: DOCUMENTS, detail: `Proof of insurance${forPolicy(thread)}` },
       }
     : { ...base, body: `Your documents request, ${ctx.openDocuments}, is still with the brokers. Nothing has been sent yet. Would you like to talk to a broker now?` }
 }

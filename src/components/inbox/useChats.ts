@@ -5,7 +5,7 @@ import type { PageError } from '../ui'
 
 export type ThreadReply = { readonly ok: true; readonly data: ThreadView } | { readonly ok: false; readonly tag: string; readonly message: string }
 
-/** The list of chats, the open one, and live updates. The examples and the signed-in desk both use it. */
+/** The list of chats, the open one, and live updates. */
 export function useChats(options: {
   readonly threads: ReadonlyArray<ThreadSummary>
   /** The open chat is in the address, so the back button and a reload do what people expect. */

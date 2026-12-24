@@ -28,7 +28,7 @@ const s = stylex.create({
 const PROBLEMS: Record<string, string> = {
   cancelled: 'You cancelled the sign-in. Nothing was saved.',
   failed: 'Google sign-in didn’t work. Please try again.',
-  setup: 'Sign-in isn’t switched on yet. The examples still work.',
+  setup: 'Sign-in isn’t switched on yet.',
 }
 
 const GoogleLogo = () => (
@@ -56,14 +56,14 @@ export function SignIn({ problem }: { problem: string | undefined }) {
     <Shell>
       <div {...stylex.props(s.page)}>
         {problem !== undefined && <Banner tone={problem === 'cancelled' ? 'neutral' : 'bad'}>{PROBLEMS[problem] ?? PROBLEMS.failed}</Banner>}
-        <Card title="Sign in to the live desk">
+        <Card title="Sign in">
           <p {...stylex.props(s.text)}>Customers ask questions and Ava, the AI, answers. Brokers see every chat and can step in.</p>
           <Choice as="customer" label="Sign in with Google as a customer" what="Ask Ava something. You see only your own chat." />
           <Choice as="broker" label="Sign in with Google as a broker" what="See everyone who is asking, and take over any chat." />
         </Card>
         <Card title="Before you sign in">
           <p {...stylex.props(s.what)}>
-            This is a demo. We save your Google name and an id, not your email. Anyone can sign in as a broker, so please don’t type anything private. What you type is sent to an AI service.
+            We save your Google name and an id, not your email. This is an early version: anyone can sign in as a broker and read the chats, so please don’t type anything private. What you type is sent to an AI service.
           </p>
         </Card>
       </div>

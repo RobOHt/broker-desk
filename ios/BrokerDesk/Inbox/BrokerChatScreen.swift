@@ -211,28 +211,15 @@ private struct DetailsSheet: View {
     let view: ThreadView
     @Environment(\.dismiss) private var dismiss
 
-    private static let words = ["on_policy": ("Included", Color.green), "not_on_policy": ("Not included", Color.red), "waiting": ("Waiting", Color.orange)]
+    /// Steps that say nothing a broker needs.
+    private static let routine: Set<String> = ["AVA_ASKED_AI", "AVA_REPLY_SENT", "AI_ANSWERED", "CHAT_OPENED"]
 
     var body: some View {
         NavigationStack {
             List {
                 RecordSections(record: view.record)
-                Section("Sample policy \(view.thread.policy.number): \(view.thread.policy.covers)") {
-                    ForEach(view.thread.policy.coverages) { coverage in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(coverage.name)
-                                Spacer()
-                                Text(Self.words[coverage.state]?.0 ?? coverage.state)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Self.words[coverage.state]?.1 ?? .secondary)
-                            }
-                            Text(coverage.limit).font(.subheadline).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Section("History") {
-                    ForEach(view.events.reversed()) { event in
+                Section("Activity") {
+                    ForEach(view.events.reversed().filter { !Self.routine.contains($0.event) }) { event in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(event.detail).font(.subheadline)
                             Text("\(event.actor), \(event.createdAt.date?.formatted(date: .abbreviated, time: .standard) ?? "")")

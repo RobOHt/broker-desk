@@ -1,43 +1,22 @@
 # BrokerDesk
 
-A demo of one problem: **an AI and a human broker share the same customer chat. When the broker steps in, the AI has to stop, even halfway through a reply.**
+**An AI and human brokers share the same customer chats.** Ava, the AI, answers right away. When a broker steps in, she has to stop, even halfway through a reply.
 
-Live: https://broker-desk.robinzhongsh2.workers.dev
+Live: https://broker-desk.robinzhongsh2.workers.dev. Sign in with Google as a customer or as a broker.
 
-- **Live desk:** sign in with Google as a customer or a broker. Customers ask Ava. Brokers see every chat as it happens and can take over.
-- **iPhone app:** the live desk as a native app, in [`ios/`](ios). See below.
-- **Examples:** 12 short stories that play by themselves. No sign-in.
+- **Customers** ask Ava, keep several chats, and see what is on file for them.
+- **Brokers** see every chat as it happens, take over, and approve or decline requests.
+- **iPhone app:** the same desk as a native app, in [`ios/`](ios).
 
-![Sam takes over while Ava is typing](docs/screenshots/takeover.png)
+![A broker looks at a request](docs/screenshots/broker.png)
 
-## What is real and what is not
+![The customer sees it approved](docs/screenshots/customer.png)
 
-- **Real:** the rules about who may send, the timed replies, the database, the live updates, the history.
-- **Real AI:** Ava in the live desk and the open chats. A LangGraph agent on Claude Haiku 5.5, called through OpenRouter.
-- **Scripted:** Ava's lines in the 12 examples, so they play the same way every time.
-- **Fixed rules:** Peter, the call checker, uses 13 text rules. No AI model there either.
-- **Made up:** every policy and licence number, and every person in the examples. Nothing connects to a real carrier, phone line or broker system.
+## What is real and what is missing
 
-## Try it
-
-Open the site, pick an example, press **Play all**. Each example sends real requests to the server, then shows what should be true at the end. You can also type your own messages. Dark mode follows your device setting. On a phone you see one thing at a time, and the back button works.
-
-| Example | What it shows |
-| --- | --- |
-| Ava adds a driver | The normal path, start to finish |
-| Sam gives the chat back to Ava | Ava may talk again only after a hand back |
-| Sam takes over while Ava is typing | Her reply is blocked when it tries to send |
-| Owen sends his YES code after Sam takes over | The code goes to Sam. Ava does not act on it |
-| Two brokers grab the same chat | One wins, the other is told who has it |
-| Owen asks for a real person | Ava stops and waits for a broker |
-| Priya asks if a flood is covered | Ava may not answer. A licensed broker must |
-| Owen texts STOP | Nobody can message him, AI or human |
-| Owen texts STOP while Ava is typing | Her reply is blocked |
-| Owen texts a licence number by SMS | The number is hidden before it is saved |
-| Owen types the wrong code | Nothing is filed |
-| Owen uses an old code | Nothing is filed, and he gets a new code |
-
-The same 12 examples run as tests, from the same file: [`src/domain/scenarios.ts`](src/domain/scenarios.ts).
+- **Real:** Google sign-in, the AI agent and her tools, the rules about who may send, requests, approvals, customer files, live updates, the log.
+- **Not connected:** insurance companies, email, text messages. A new customer's file starts empty, and approved changes are saved in BrokerDesk only.
+- **Call checker** (`/peter`, not in the menu): 13 fixed text rules on sample calls. No AI model.
 
 ## How it works
 
@@ -49,11 +28,11 @@ AvaHandling | NeedsBroker { reason } | BrokerHandling { brokerId } | OptedOut { 
 
 1. A customer message arrives. [`decide.ts`](src/domain/decide.ts) checks STOP first, then who is in charge, then everything else. If Ava is not in charge, nothing after that point can make her reply.
 2. If Ava may reply, a draft is saved with the chat's current version. It is not sent yet.
-3. 3.5 seconds later (7 to 9 in the open chats, so you have time to step in) a Durable Object alarm picks the draft up. It sends only if Ava is **still** in charge and the version is unchanged. If not, the draft is marked blocked, with the reason.
+3. 7 seconds later, so a broker has time to step in, a Durable Object alarm picks the draft up. It sends only if Ava is **still** in charge and the version is unchanged. If not, the draft is marked blocked, with the reason.
 
 ### Where the AI fits
 
-In the live desk and the open chats, Ava is a [LangGraph deep agent](https://github.com/langchain-ai/deepagentsjs) running on Claude Haiku 5.5 ([`ava-agent.ts`](src/server/ava-agent.ts)). She has six tools:
+Ava is a [LangGraph deep agent](https://github.com/langchain-ai/deepagentsjs) running on Claude Haiku 5.5 ([`ava-agent.ts`](src/server/ava-agent.ts)). She has six tools:
 
 | Tool | What it does |
 | --- | --- |
@@ -123,7 +102,7 @@ Stack: TanStack Start, React 19, StyleX, Effect 4, Cloudflare Workers with a SQL
 npm run check   # types, lint, tests, build
 ```
 
-- **Scenarios:** all 12 examples, checked at the end of each.
+- **Scenarios:** 12 written stories, such as a takeover while Ava is typing, played against a real database ([`scenarios.ts`](src/domain/scenarios.ts)). They use fixed lines, so they are always the same.
 - **Ownership:** 300 random sequences of messages, takeovers, hand backs and STOPs. Ava must never send while she is not in charge.
 - **Takeover mid-reply:** Ava's reply is paused in flight, a broker takes over, then the reply resumes and must be blocked.
 - **AI:** 200 random orders of messages, AI answers, AI failures and takeovers. Also late, repeated, badly formatted and rule-breaking answers. These use a fake AI, so they are free and always the same.
@@ -157,8 +136,8 @@ npm run dev     # http://localhost:3000
 
 Settings go in a file called `.env`. All are optional:
 
-- `OPENROUTER_API_KEY` for the real AI. Without it, only the examples work as intended.
-- `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` for signing in. In Google Cloud, allow the address `<your site>/auth/callback`. Without them, only the examples work.
+- `OPENROUTER_API_KEY` for the real AI. Without it, Ava falls back to fixed rules.
+- `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` for signing in. In Google Cloud, allow the address `<your site>/auth/callback`. Without them, nobody can sign in.
 
 There is a `Dockerfile` too. It has not been tested since the rewrite.
 
@@ -178,7 +157,6 @@ When Ava pings, a banner drops down in the broker's app. There are no push notif
 ## Known gaps
 
 - **Anyone can sign in as a broker** and read the customers' chats. That is on purpose, so people can try both sides, and the page says so. A real version needs an approved list of brokers and licence checks.
-- In the examples, anyone can act as any broker inside their own copy.
 - One shared office for everyone. There are no separate brokerages.
 - One person can still create many copies by clearing cookies. Requests are limited to 600 a minute per network.
 - Messages in the open chats go to OpenRouter and an AI provider. The request only allows providers that do not collect the data, but this is a demo, so don't type anything private.
@@ -187,7 +165,3 @@ When Ava pings, a banner drops down in the broker's app. There are no push notif
 - Only Ontario driver's licence and payment card formats are hidden.
 - The page loads its data in the browser, not on the server.
 - No CI yet. `npm run deploy` runs every check first.
-
-![Call checker](docs/screenshots/call-checker.png)
-
-<img src="docs/screenshots/phone.png" width="300" alt="The same example on a phone">

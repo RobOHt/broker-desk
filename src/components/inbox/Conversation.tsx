@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Broker, Draft, Message, ThreadView } from '../../domain/model'
 import { colors, media, radii } from '../../styles/tokens.stylex'
 import { Card } from '../ui'
-import { CHANNELS, whoIsInCharge } from './labels'
+import { whoIsInCharge } from './labels'
 import { OwnerButton, type OwnerActions } from './OwnerButton'
 
 const s = stylex.create({
@@ -61,7 +61,7 @@ function Bubble({ message }: { message: Message }) {
     <div {...stylex.props(s.row, message.sender === 'customer' ? s.left : s.right)}>
       <span {...stylex.props(s.name)}>
         {message.senderName}
-        {message.sender === 'ava' ? ' (AI)' : ''} · {CHANNELS[message.channel]}
+        {message.sender === 'ava' ? ' (AI)' : ''}
       </span>
       <div {...stylex.props(s.bubble, s[message.sender])}>{message.body}</div>
       {message.note !== null && <span {...stylex.props(s.note)}>{message.note}</span>}
@@ -118,7 +118,7 @@ function UnsentReply({ draft, cutOff }: { draft: Draft; cutOff: boolean }) {
 export function Conversation({ view, brokers, owner }: { view: ThreadView; brokers: ReadonlyArray<Broker>; owner?: OwnerActions }) {
   const log = useRef<HTMLDivElement>(null)
   const items = timeline(view)
-  const { customerName, state, version } = view.thread
+  const { customerName, state } = view.thread
   useEffect(() => {
     log.current?.scrollTo({ top: log.current.scrollHeight })
   }, [view])
@@ -133,7 +133,7 @@ export function Conversation({ view, brokers, owner }: { view: ThreadView; broke
             </p>
           ) : (
             <p {...stylex.props(s.status, s.small)}>
-              In charge: <strong>{whoIsInCharge(state, brokers).name}</strong>. Version {version}.
+              In charge: <strong>{whoIsInCharge(state, brokers).name}</strong>
             </p>
           )}
         </div>

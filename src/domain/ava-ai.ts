@@ -94,7 +94,7 @@ export function buildPrompt(thread: Pick<Thread, 'customerName' | 'policy' | 're
   }
   if (merged[0]?.role === 'assistant') merged.unshift({ role: 'user', content: '[The chat was opened.]' })
   return {
-    system: `${INSTRUCTIONS}\n\nCustomer's first name: ${thread.customerName.split(' ')[0]}. Policy: ${thread.policy.covers}, with ${thread.policy.carrier}. ${requestLine(thread.request)}`,
+    system: `${INSTRUCTIONS}\n\nCustomer's first name: ${thread.customerName.split(' ')[0]}. ${thread.policy.carrier === '' ? '' : `Policy: ${thread.policy.covers}, with ${thread.policy.carrier}. `}${requestLine(thread.request)}`,
     messages: merged,
     // Never a waiting code, only what was already sent.
     customerName: thread.customerName.split(' ')[0] ?? '',
@@ -110,7 +110,7 @@ export function describeCustomer({ record, policy }: { readonly record: Customer
   const fields = record.profile.map((f) => `${f.label}: ${f.value === '' ? 'nothing on file' : f.value.replaceAll('\n', ', ')}`)
   const requests = record.requests.slice(0, 8).map((r) => `${r.id}, ${r.summary}${r.detail === '' ? '' : ` (${r.detail})`}: ${STATUS[r.status]}`)
   return [
-    `Insurer: ${policy.carrier}, policy number ${policy.number}`,
+    policy.carrier === '' ? 'Insurer and policy number: nothing on file' : `Insurer: ${policy.carrier}, policy number ${policy.number}`,
     ...fields,
     'Google sign-in email: not kept by BrokerDesk',
     requests.length === 0 ? 'Requests: none' : `Requests:\n${requests.join('\n')}`,

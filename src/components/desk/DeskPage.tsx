@@ -83,7 +83,6 @@ function CustomerDesk({ desk, chatId, onChat, onStale }: Props) {
         <div {...stylex.props(s.column, chatId !== undefined && s.wideOnly)}>
           <Button kind="primary" onClick={start}>New chat</Button>
           <ChatList
-            live
             own
             title="Your chats"
             empty="No chats yet."
@@ -111,9 +110,8 @@ function CustomerDesk({ desk, chatId, onChat, onStale }: Props) {
                   key={view.thread.id}
                   as="customer"
                   view={view}
-                  brokers={desk.brokers}
                   acting={desk.me.id as BrokerId}
-                  onCustomer={(channel, body) => finish(callOffice('customerMessage', { threadId: view.thread.id, channel, body }))}
+                  onCustomer={(body) => finish(callOffice('customerMessage', { threadId: view.thread.id, channel: 'web', body }))}
                   onBroker={() => Promise.resolve(false)}
                 />
               )}
@@ -157,7 +155,6 @@ function BrokerDesk({ desk, chatId, onChat, onStale }: Props) {
       <div {...stylex.props(s.grid)}>
         <div {...stylex.props(s.column, chatId !== undefined && s.wideOnly)}>
           <ChatList
-            live
             title={waiting === 0 ? 'Customers' : `Customers (${waiting} waiting for you)`}
             empty="Nobody has asked anything yet. New chats show up here by themselves."
             threads={threads}
@@ -195,7 +192,6 @@ function BrokerDesk({ desk, chatId, onChat, onStale }: Props) {
                   key={view.thread.id}
                   as="broker"
                   view={view}
-                  brokers={desk.brokers}
                   acting={me}
                   onCustomer={() => Promise.resolve(false)}
                   onBroker={(body) => finish(callOffice('brokerReply', { ...at(view), body }))}

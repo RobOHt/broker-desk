@@ -36,7 +36,7 @@ const EFFECTS: Readonly<Record<string, { readonly field: Field; readonly how: 'r
 
 export function readRecord(db: SqlExecutor, key: string, covers: string): CustomerRecord {
   const saved = new Map(db.exec('SELECT field, value, updated_at FROM profile WHERE customer_key = ?', key).map((row) => [String(row.field), row]))
-  const starting: Partial<Record<Field, string>> = { vehicles: covers, policy: 'Active' }
+  const starting: Partial<Record<Field, string>> = { vehicles: covers }
   const profile = (Object.keys(LABELS) as Array<Field>).map((field): ProfileField => {
     const row = saved.get(field)
     return {

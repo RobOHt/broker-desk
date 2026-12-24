@@ -3,7 +3,7 @@ import { CHATS, type ChatTemplate } from './chats'
 import { officeContract, type OfficeInput, type OfficeOutput, type OfficeProcedure } from './contract'
 import * as Desk from './desk'
 import { LimitReached, NotAllowed, NotFound, SignedOut, type DeskError } from './errors'
-import { BrokerId, Person, type DeskView, type Role, type ThreadId, type ThreadView } from './model'
+import { BrokerId, Person, type DeskView, type Policy, type Role, type ThreadId, type ThreadView } from './model'
 import { readRecord } from './records'
 import { migrate, SqlDb, type SqlExecutor } from './sql'
 
@@ -30,6 +30,9 @@ export function initOffice(db: SqlExecutor): void {
       role TEXT NOT NULL,
       expires_at TEXT NOT NULL
     )`)
+    // Chats from the first days carried a made-up car policy. Take it out of them, and off the files.
+    db.exec(`UPDATE threads SET policy = ? WHERE policy LIKE '%DEMO-4410%'`, JSON.stringify(NO_POLICY))
+    db.exec(`UPDATE profile SET value = TRIM(REPLACE(value, '2021 Honda Civic', ''), char(10)) WHERE field = 'vehicles' AND value LIKE '2021 Honda Civic%'`)
     // The iPhone app gets a one-time code through its web sign-in, then swaps it for a session.
     db.exec(`CREATE TABLE IF NOT EXISTS app_codes (
       code_hash TEXT PRIMARY KEY,
@@ -44,19 +47,15 @@ export function initOffice(db: SqlExecutor): void {
 
 const first = (name: string) => name.split(' ')[0] ?? name
 
+/** BrokerDesk is not connected to an insurer, so nobody has a policy here until one is. */
+const NO_POLICY: Policy = { carrier: '', number: '', covers: '', coverages: [] }
+
 const newChatFor = (name: string): ChatTemplate => ({
   ...CHATS.owen_new,
   id: 'signed_in',
   customerName: name,
   channel: 'web',
-  policy: {
-    ...CHATS.owen_new.policy,
-    coverages: [
-      { name: 'Liability', limit: '$2,000,000', state: 'on_policy', note: 'Pays others if you cause a crash.' },
-      { name: 'Collision', limit: '$1,000 deductible', state: 'on_policy', note: 'Pays to fix your own car.' },
-      { name: 'Overland water (flood)', limit: 'Not added', state: 'not_on_policy', note: 'Not part of car insurance.' },
-    ],
-  },
+  policy: NO_POLICY,
   messages: () => [{ sender: 'ava', senderName: 'Ava', body: `Hi ${first(name)}, this is Ava, the AI assistant at your brokerage. How can I help?` }],
 })
 
@@ -144,7 +143,7 @@ export function forCustomer(view: ThreadView): ThreadView {
 
 const deskFor = (db: SqlExecutor, me: Person): DeskView => ({
   me,
-  record: me.role === 'customer' ? readRecord(db, me.id, newChatFor(me.name).policy.covers) : null,
+  record: me.role === 'customer' ? readRecord(db, me.id, '') : null,
   ...(me.role === 'broker'
     ? // A chat shows up once the customer has asked something.
       Desk.viewWorkspace(db, `customer_id IS NOT NULL AND EXISTS (SELECT 1 FROM messages WHERE thread_id = threads.id AND sender = 'customer')`)

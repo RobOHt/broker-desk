@@ -150,6 +150,7 @@ struct Approval: Codable, Identifiable, Sendable {
 struct AuditEvent: Codable, Identifiable, Sendable {
     let seq: Int
     let actor: String
+    let event: String
     let detail: String
     let outcome: String
     let createdAt: String
