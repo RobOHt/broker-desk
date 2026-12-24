@@ -132,7 +132,7 @@ npm run check   # types, lint, tests, build
 
 ### How good is the AI?
 
-`npm run eval` asks the real agent 29 messages, such as "we traded the Civic in for a RAV4". The last runs got 27 and 28 right, with a typical wait of 1.4 seconds. When Ava still made a single AI call, I compared five models on 22 messages and picked Claude Haiku 5.5: 21 to 22 right, against 19 for the cheapest one.
+`npm run eval` asks the real agent 29 messages, such as "we traded the Civic in for a RAV4". The last three runs got 27, 28 and 29 right, with a typical wait of 1.4 seconds. When Ava still made a single AI call, I compared five models on 22 messages and picked Claude Haiku 5.5: 21 to 22 right, against 19 for the cheapest one.
 
 I wrote the messages and the right answers myself. The eval shows whether something got worse. It does not prove she understands every customer. The word check is a list of patterns, so a new way of saying "you're covered" could get past it.
 
