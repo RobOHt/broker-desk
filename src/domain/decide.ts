@@ -437,6 +437,14 @@ export const couldNotAnswer = (thread: ChatFacts, text: string): Decision => ({
   ping: ACCIDENT.test(text) ? 'Possible accident, damage or injury' : 'Ava could not answer. Please take a look.',
 })
 
+/** Ava's first words after a broker leaves. That the broker left is said by us, so it is always said, and once. */
+export function pickUp(thread: ChatFacts, broker: string, fromAi: Decision | null): Decision {
+  const left = `${broker} has left the chat, so it’s me, Ava, again.`
+  return fromAi?._tag === 'AvaReplies' && ['AI_REPLIED', 'REQUEST_STARTED', 'DETAIL_RECEIVED'].includes(fromAi.event)
+    ? { ...fromAi, body: `${left} ${fromAi.body}` }
+    : { _tag: 'AvaReplies', event: 'BACK_AGAIN', body: `${left} What would you like to do next?`, request: thread.request, note: null }
+}
+
 /** Turns the AI's menu pick into the same decisions the rules make. Its words are used only for small talk and openings. */
 export function decideFromAi(
   thread: ChatFacts,

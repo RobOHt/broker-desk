@@ -105,6 +105,21 @@ export function buildPrompt(thread: Pick<Thread, 'customerName' | 'policy' | 're
 
 const STATUS = { pending: 'waiting for a broker, not approved yet', approved: 'approved by a broker and saved', declined: 'declined by a broker, nothing changed' } as const
 
+/** A broker just gave the chat back. Ava speaks first, and picks up where the conversation is. */
+export function afterBroker(prompt: AiPrompt, broker: string): AiPrompt {
+  const system = `${prompt.system}
+
+Right now: ${broker}, the human broker, just left and you are in charge again. The customer has already been told that ${broker} left, so don't say it. Write the one next step that fits this conversation:
+- The customer asked or wanted something that nobody has dealt with yet: deal with it now, with a tool if one fits.
+- A detail or a confirmation is still missing: ask for it.
+- Everything is settled: say in a few words what is settled, and ask if there is anything else.
+Do not repeat the broker's words as your own advice, and do not use ping_broker or hand_to_broker.`
+  const event = `(${broker} left the chat.)`
+  const last = prompt.messages.at(-1)
+  const messages = last?.role === 'user' ? [...prompt.messages.slice(0, -1), { role: 'user' as const, content: `${last.content}\n${event}` }] : [...prompt.messages, { role: 'user' as const, content: event }]
+  return { ...prompt, system, messages }
+}
+
 /** What look_up_customer returns. Coverage is left out on purpose: only a broker may explain it. */
 export function describeCustomer({ record, policy }: { readonly record: CustomerRecord; readonly policy: Policy }): string {
   const fields = record.profile.map((f) => `${f.label}: ${f.value === '' ? 'nothing on file' : f.value.replaceAll('\n', ', ')}`)
@@ -132,6 +147,7 @@ const NOT_ALLOWED: ReadonlyArray<{ readonly why: string; readonly match: RegExp 
   },
   { why: 'gave a price', match: /\$\s?\d|\b\d+\s?dollars|\b\d+\s?(?:%|percent)\s+(?:off|less|cheaper|lower|discount)/i },
   { why: 'wrote a code, a number that is not on file, or a link', match: /\bYES\s+[\d*]|https?:|www\.|\b\d{4,}\b/i },
+  { why: 'mentioned our internal notes', match: /\bsystem\s+(?:note|check|message|prompt|instruction)s?\b|\binternal\s+(?:note|check)s?\b/i },
   { why: 'claimed to be human', match: /\bI(?:['’]m|\s+am)\s+(?:a\s+)?(?:real\s+)?(?:human|person|licensed)\b/i },
 ]
 

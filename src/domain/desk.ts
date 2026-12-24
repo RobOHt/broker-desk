@@ -1,8 +1,8 @@
 import { Clock, Context, Effect, Result, Schema } from 'effect'
-import { buildPrompt, describeCustomer, groundedDetail, type AiChoice, type AiPrompt } from './ava-ai'
+import { afterBroker, buildPrompt, describeCustomer, groundedDetail, type AiChoice, type AiPrompt } from './ava-ai'
 import { BROKERS, STARTING_CHATS, templateById, type ChatTemplate } from './chats'
 import { EDWARD_CITATIONS } from './edward-citations'
-import { aiMayHelp, avaMaySend, couldNotAnswer, decideFromAi, decideInbound, transition, type DecideContext, type Decision } from './decide'
+import { aiMayHelp, avaMaySend, pickUp, couldNotAnswer, decideFromAi, decideInbound, transition, type DecideContext, type Decision } from './decide'
 import {
   AlreadyResolved,
   CustomerOptedOut,
@@ -446,17 +446,7 @@ export const customerMessage = (input: {
           // Two messages in a row get one answer that covers both.
           db.exec(`DELETE FROM drafts WHERE thread_id = ? AND status = 'thinking'`, thread.id)
           rebaseDrafts(db, saved)
-          db.exec(
-            `INSERT INTO drafts (id, thread_id, channel, body, base_version, status, due_at, created_at, inbound)
-             VALUES (?, ?, ?, '', ?, 'thinking', ?, ?, ?)`,
-            crypto.randomUUID(),
-            thread.id,
-            input.channel,
-            saved.version,
-            new Date(date.getTime() + AI_DEADLINE_MS).toISOString(),
-            now,
-            masked.text,
-          )
+          startThinking(db, date, saved, input.channel, masked.text)
           db.exec('INSERT INTO ai_turns (who, at) VALUES (?, ?)', person, now)
           log('AVA_ASKED_AI', 'Ava is reading the message.', saved)
           break
@@ -491,6 +481,24 @@ function aiTurnsToday(db: SqlExecutor, date: Date, person: string): number {
   return Number(db.exec('SELECT COUNT(*) AS n FROM ai_turns WHERE who = ?', person)[0]?.n ?? 0)
 }
 
+/** Ava starts on an answer. The server asks the AI right after this is saved. */
+function startThinking(db: SqlExecutor, date: Date, thread: Thread, channel: Channel, inbound: string): void {
+  db.exec(
+    `INSERT INTO drafts (id, thread_id, channel, body, base_version, status, due_at, created_at, inbound)
+     VALUES (?, ?, ?, '', ?, 'thinking', ?, ?, ?)`,
+    crypto.randomUUID(),
+    thread.id,
+    channel,
+    thread.version,
+    new Date(date.getTime() + AI_DEADLINE_MS).toISOString(),
+    date.toISOString(),
+    inbound,
+  )
+}
+
+/** Stands in for a customer message when a broker leaves and Ava speaks first. Nobody can type it: messages are trimmed. */
+const BROKER_LEFT = ' broker left: '
+
 function decideContext(db: SqlExecutor, now: Date, thread: Pick<Thread, 'id'>): DecideContext {
   const last = db.exec(`SELECT body FROM messages WHERE thread_id = ? AND sender = 'ava' ORDER BY seq DESC LIMIT 1`, thread.id)[0]?.body
   return {
@@ -524,19 +532,20 @@ function handOff(db: SqlExecutor, now: string, thread: Thread, channel: Channel,
 }
 
 /** The AI hears about the cars really on file, not only the first one. */
-function promptFor(db: SqlExecutor, thread: Thread): AiPrompt {
+function promptFor(db: SqlExecutor, thread: Thread, inbound: string): AiPrompt {
   const view = viewThread(db, thread)
   const cars = view.record.profile.find((f) => f.field === 'vehicles')?.value.replaceAll('\n', ', ')
-  return buildPrompt({ ...thread, policy: { ...thread.policy, covers: cars || thread.policy.covers } }, view.messages)
+  const prompt = buildPrompt({ ...thread, policy: { ...thread.policy, covers: cars || thread.policy.covers } }, view.messages)
+  return inbound.startsWith(BROKER_LEFT) ? afterBroker(prompt, inbound.slice(BROKER_LEFT.length)) : prompt
 }
 
 /** Messages waiting for the AI, with exactly what it will be shown. Numbers are already hidden. */
 export const pendingTurns = Effect.gen(function* () {
   const db = yield* SqlDb
-  return db.exec(`SELECT id, thread_id FROM drafts WHERE status = 'thinking' ORDER BY seq`).flatMap((row): Array<{ draftId: string; threadId: string; prompt: AiPrompt }> => {
+  return db.exec(`SELECT id, thread_id, inbound FROM drafts WHERE status = 'thinking' ORDER BY seq`).flatMap((row): Array<{ draftId: string; threadId: string; prompt: AiPrompt }> => {
     const found = findThread(db, String(row.thread_id))
     if (Result.isFailure(found) || found.success.state._tag !== 'AvaHandling') return []
-    return [{ draftId: String(row.id), threadId: found.success.id, prompt: promptFor(db, found.success) }]
+    return [{ draftId: String(row.id), threadId: found.success.id, prompt: promptFor(db, found.success, String(row.inbound)) }]
   })
 }).pipe(Effect.withSpan('Desk.pendingTurns'))
 
@@ -593,8 +602,10 @@ function settleTurn(db: SqlExecutor, date: Date, draftId: string, answer: AiAnsw
   const fromAi = answer.ok
     ? decideFromAi(thread, { text, channel: draft.channel }, { ...answer.choice, detail: groundedDetail(answer.choice.detail, theirWords) }, context)
     : null
-  const decision = fromAi ?? couldNotAnswer(thread, text)
-  const source = answer.ok ? `Written by ${answer.model}` : 'The AI could not answer'
+  const pickedUp = text.startsWith(BROKER_LEFT)
+  // After a broker leaves she speaks or prepares a change. She doesn't call the broker straight back.
+  const decision = pickedUp ? pickUp(thread, text.slice(BROKER_LEFT.length), fromAi) : (fromAi ?? couldNotAnswer(thread, text))
+  const source = decision._tag === 'AvaReplies' && decision.event === 'BACK_AGAIN' ? 'Fixed greeting' : answer.ok ? `Written by ${answer.model}` : 'The AI could not answer'
   record(db, now, {
     threadId: thread.id,
     actor: 'Ava',
@@ -602,7 +613,7 @@ function settleTurn(db: SqlExecutor, date: Date, draftId: string, answer: AiAnsw
     outcome: answer.ok ? 'ok' : 'blocked',
     detail: answer.ok
       ? `${answer.model} answered in ${(answer.ms / 1000).toFixed(1)} s. ${answer.steps?.length ? `Steps: ${answer.steps.join(', ')}.` : 'No tools needed.'}`
-      : `${answer.why} Ava said so and pinged the brokers.`,
+      : `${answer.why} ${pickedUp ? 'Ava used a short greeting.' : 'Ava said so and pinged the brokers.'}`,
     before: thread.version,
     after: thread.version,
   })
@@ -615,7 +626,7 @@ function settleTurn(db: SqlExecutor, date: Date, draftId: string, answer: AiAnsw
   if (decision._tag !== 'AvaReplies') throw new Error(`Unexpected ${decision._tag} for a waiting message`)
   const saved = saveThread(db, now, thread, { request: decision.request })
   if (decision.file !== undefined) fileRequest(db, now, thread.id, decision.file)
-  const reason = (answer.ok ? answer.choice.ping : null) ?? decision.ping
+  const reason = pickedUp ? undefined : (answer.ok ? answer.choice.ping : null) ?? decision.ping
   if (reason) {
     ping(db, now, thread.id, reason)
     record(db, now, { threadId: thread.id, actor: 'Ava', event: 'BROKERS_PINGED', detail: 'Ava pinged the brokers.', before: saved.version, after: saved.version })
@@ -797,7 +808,7 @@ export const handBack = (input: {
   readonly expectedVersion: number
   readonly brokerId: BrokerId
 }) =>
-  command('handBack', (db, date) => {
+  command('handBack', (db, date, aiEnabled) => {
     const now = date.toISOString()
     return Result.map(brokerInCharge(db, now, 'HAND_BACK_REFUSED', input), ({ thread, broker }) => {
       const next = transition(thread.state, { _tag: 'HandedBackToAva' })
@@ -819,6 +830,8 @@ export const handBack = (input: {
         before: thread.version,
         after: saved.version,
       })
+      // She picks the conversation up herself, so the customer isn't left waiting.
+      if (aiEnabled && thread.scenarioId === null) startThinking(db, date, saved, thread.channel, `${BROKER_LEFT}${broker.name.split(' ')[0] ?? broker.name}`)
       return viewThread(db, saved)
     })
   })

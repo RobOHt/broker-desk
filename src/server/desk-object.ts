@@ -87,7 +87,7 @@ export abstract class DeskObject extends DurableObject {
     if (result.changed) {
       this.live.publish(name === 'deleteChat' ? { threadId: (raw as { threadId: string }).threadId, version: null } : changedThread(result.body))
       await this.schedule()
-      if (name === 'customerMessage') this.ctx.waitUntil(this.think(request.headers.get(NETWORK_HEADER) ?? 'unknown'))
+      if (name === 'customerMessage' || name === 'handBack') this.ctx.waitUntil(this.think(request.headers.get(NETWORK_HEADER) ?? 'unknown'))
     }
     return Response.json(result.body, { status: result.status, headers: { 'cache-control': 'no-store' } })
   }

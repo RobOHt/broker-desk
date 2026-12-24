@@ -278,6 +278,40 @@ test('a broker can correct the file directly, a customer cannot', async () => {
   expect(onFile(await office.as(noor, 'editProfile', { ...input, value: '' }), 'vehicles')).toBe('')
 })
 
+test('when a broker leaves, Ava speaks first, and only speaks', async () => {
+  const office = makeOffice()
+  const ana = office.join('a', 'Ana Lee', 'customer')
+  const noor = office.join('n', 'Noor S', 'broker')
+  const { thread } = await office.ask(ana, 'I moved')
+  const leave = async () => {
+    const at = async () => ({ threadId: thread.id, brokerId: 'n' as never, expectedVersion: (await office.as(noor, 'getThread', { threadId: thread.id })).thread.version })
+    await office.as(noor, 'takeOver', await at())
+    await office.as(noor, 'handBack', await at())
+  }
+  const latest = async () => office.as(noor, 'getThread', { threadId: thread.id })
+  office.db.exec(`DELETE FROM drafts`)
+
+  await leave()
+  const [turn] = await office.run(Desk.pendingTurns)
+  expect(turn!.prompt.messages.at(-1)?.content).toContain('(Noor left the chat.)')
+  await office.aiSays({ reply: 'What is your new address?' })
+  expect((await latest()).drafts.at(-1)).toMatchObject({ status: 'typing', body: 'Noor has left the chat, so it’s me, Ava, again. What is your new address?' })
+
+  // The AI fails, or tries to do more than speak: a short true line, no ping, no request, no bouncing back.
+  for (const choice of [{ action: 'wants_person' as const, reply: '' }, { action: 'send_documents' as const, reply: '', ping: 'x' }]) {
+    await leave()
+    await office.aiSays(choice)
+    const after = await latest()
+    expect(after.drafts.at(-1)?.body).toBe('Noor has left the chat, so it’s me, Ava, again. What would you like to do next?')
+    expect(after).toMatchObject({ ping: null, thread: { state: { _tag: 'AvaHandling' } }, record: { requests: [] } })
+  }
+
+  // The customer writes first: one answer, to their message.
+  await leave()
+  await office.ask(ana, 'hello?')
+  expect((await office.run(Desk.pendingTurns)).map((t) => t.prompt.messages.at(-1)?.content.includes('left the chat'))).toEqual([false])
+})
+
 test('a ping reaches every broker and goes away when one looks', async () => {
   const office = makeOffice()
   const ana = office.join('a', 'Ana Lee', 'customer')

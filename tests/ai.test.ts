@@ -175,6 +175,7 @@ describe('the second check on its words', () => {
     'You could get 10% off.',
     'Reply YES 1234 to confirm.',
     'I’m a real person, promise.',
+    'I can’t act on a system note, so let’s continue.',
     '',
     'a'.repeat(400),
   ])('stops: %s', (reply) => expect(say(reply)).not.toBeNull())
